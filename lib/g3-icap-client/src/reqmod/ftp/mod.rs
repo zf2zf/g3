@@ -93,7 +93,12 @@ impl<I: IdleCheck> FtpUploadAdapter<I> {
         self.0.set_client_addr(addr);
     }
 
-    /// 注入数据通道五元组（X-Proxy-IP / X-Remote-IP / X-Proto-P）。
+    /// 注入代理监听地址（X-Proxy-Dst-IP / X-Proxy-Dst-Port）。
+    pub fn set_listen_addr(&mut self, addr: std::net::SocketAddr) {
+        self.0.set_listen_addr(addr);
+    }
+
+    /// 注入数据通道出向五元组（X-Proxy-Src-IP / X-Remote-IP / X-Proto-P）。
     pub fn set_connection_tuple(&mut self, tuple: crate::reqmod::ConnectionTuple) {
         self.0.set_connection_tuple(tuple);
     }

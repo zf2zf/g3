@@ -8,8 +8,8 @@
 //! ICAP 的 REQMOD 模式用于把"代理采集到的请求内容"上报给远端 ICAP 检测/审计服务。
 //! 本模块提供各协议适配器（HTTP h1/h2、SMTP、IMAP、FTP 等）共用的基础设施：
 //!
-//! - [`ConnectionTuple`]：记录连接五元组信息，供 ICAP 扩展头（X-Client-IP/X-Proxy-IP 等）
-//!   与 repid 审计使用（本机扩展，非 RFC 3507 必需字段）。
+//! - [`ConnectionTuple`]：记录**出向**连接五元组信息，供 ICAP 扩展头
+//!   （X-Proxy-Src-IP / X-Remote-IP 等）与 repid 审计使用（本机扩展，非 RFC 3507 必需字段）。
 //! - `IcapReqmodClient`：对底层 `IcapServiceClient`（连接池 + 配置）的薄包装，
 //!   是构造各协议适配器的入口。
 //! - [`error::IcapReqmodParseError`]：解析 ICAP 响应时的统一错误类型。
@@ -18,8 +18,10 @@
 //! - `response`（内部）：解析 ICAP 响应状态行 + 头部。
 //! - [`mail`]：SMTP/IMAP 适配器共用的运行状态与结束状态。
 //!
-//! 上报线格式 = ICAP 请求行 + 扩展头（X-Transformed-From、X-Client-IP/Port、
-//! X-Client-Username/X-Authenticated-User（base64）、X-Proxy-IP 等五元组、
+//! 上报线格式 = ICAP 请求行 + 扩展头（X-Transformed-From、
+//! X-Client-IP/Client-Port + X-Proxy-Dst-IP/Port 入向五元组、
+//! X-Client-Username/X-Authenticated-User（base64）、
+//! X-Proxy-Src-IP/Port + X-Remote-IP/Port + X-Proto-P 出向五元组、
 //! X-TLS-* keylog、Allow、Encapsulated、Preview）+ 空行 + 封装的 HTTP 报文（body 采用 chunked 编码）。
 //!
 //! ICAP 响应侧的典型决策表（响应码 + Encapsulated 头组合 → 客户端行为）：
@@ -64,14 +66,17 @@ pub mod imap;
 pub mod smtp;
 
 /* added by wming for repid audit */
-/// 连接五元组信息（本机扩展，用于 repid 审计与 ICAP 扩展头填充）。
+/// 出向连接五元组：代理出向本端 ↔ 上游服务器。
 ///
-/// - `server_addr`：代理侧监听地址（客户端连接到的地址）；
-/// - `remote_addr`：上游服务器地址；
-/// - `protocol`：传输层协议号，写入 ICAP 请求时用于区分 TCP/UDP 会话。
+/// 入向（client ↔ proxy 监听地址）不走这个结构，由各适配器的
+/// `set_client_addr()` 与 `set_listen_addr()` 配对表达，分别序列化成
+/// `X-Client-*` 与 `X-Proxy-Dst-*`。
 pub struct ConnectionTuple {
-    pub server_addr: SocketAddr,
+    /// 代理出向本端地址（建立上游连接时绑定的本地 socket 地址）
+    pub local_addr: SocketAddr,
+    /// 上游服务器地址
     pub remote_addr: SocketAddr,
+    /// 传输层协议号，写入 ICAP 时为数值形式（TCP=6、UDP=17）
     pub protocol: ConnectionProtocol,
 }
 

@@ -131,6 +131,7 @@ impl IcapReqmodClient {
             http_req_add_no_via_header,
             idle_checker,
             client_addr: None,
+            listen_addr: None,
             client_username: None,
             /* added by wming for repid audit */
             connection_tuple: None,
@@ -157,6 +158,8 @@ pub struct HttpRequestAdapter<I: IdleCheck> {
     http_req_add_no_via_header: bool,
     idle_checker: I,
     client_addr: Option<SocketAddr>,
+    /// 代理监听地址，序列化成 X-Proxy-Dst-IP / X-Proxy-Dst-Port 上报
+    listen_addr: Option<SocketAddr>,
     client_username: Option<ArcStr>,
     /* added by wming for repid audit */
     connection_tuple: Option<ConnectionTuple>,
@@ -227,13 +230,20 @@ impl<I: IdleCheck> HttpRequestAdapter<I> {
         self.client_addr = Some(addr);
     }
 
+    /// 设置代理监听地址，将以 `X-Proxy-Dst-IP` / `X-Proxy-Dst-Port` 上报，
+    /// 与 `set_client_addr` 一起构成入向五元组。
+    pub fn set_listen_addr(&mut self, addr: SocketAddr) {
+        self.listen_addr = Some(addr);
+    }
+
     /// 设置认证用户名，会以 `X-Client-Username` / `X-Authenticated-User`(base64) 上报。
     pub fn set_client_username(&mut self, user: ArcStr) {
         self.client_username = Some(user);
     }
 
     /* added by wming for repid audit */
-    /// 设置连接五元组，会以 `X-Proxy-IP` / `X-Remote-IP` / `X-Proto-P` 上报（本机审计扩展）。
+    /// 设置出向连接五元组，会以 `X-Proxy-Src-IP` / `X-Proxy-Src-Port` /
+    /// `X-Remote-IP` / `X-Remote-Port` / `X-Proto-P` 上报（本机审计扩展）。
     pub fn set_connection_tuple(&mut self, tuple: ConnectionTuple) {
         self.connection_tuple = Some(tuple);
     }
@@ -274,6 +284,10 @@ impl<I: IdleCheck> HttpRequestAdapter<I> {
         }
         if let Some(addr) = self.client_addr {
             crate::serialize::add_client_addr(data, addr);
+        }
+        // 入向五元组的代理一端：与上面的 X-Client-* 连成一条链
+        if let Some(addr) = self.listen_addr {
+            crate::serialize::add_proxy_dst_addr(data, addr);
         }
         if let Some(user) = &self.client_username {
             crate::serialize::add_client_username(data, user);

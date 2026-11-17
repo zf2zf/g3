@@ -43,8 +43,8 @@ pub(crate) fn add_proxy_dst_addr(buf: &mut Vec<u8>, addr: SocketAddr) {
 /// `X-Remote-IP` / `X-Remote-Port`（上游服务器）、`X-Proto-P`
 /// （传输层协议的 IANA 协议号，TCP=6、UDP=17）。
 pub fn add_connection_tuple(buf: &mut Vec<u8>, tuple: &ConnectionTuple) {
-    let _ = write!(buf, "X-Proxy-Src-IP: {}\r\n", tuple.server_addr.ip());
-    let _ = write!(buf, "X-Proxy-Src-Port: {}\r\n", tuple.server_addr.port());
+    let _ = write!(buf, "X-Proxy-Src-IP: {}\r\n", tuple.local_addr.ip());
+    let _ = write!(buf, "X-Proxy-Src-Port: {}\r\n", tuple.local_addr.port());
     let _ = write!(buf, "X-Remote-IP: {}\r\n", tuple.remote_addr.ip());
     let _ = write!(buf, "X-Remote-Port: {}\r\n", tuple.remote_addr.port());
     let _ = write!(buf, "X-Proto-P: {}\r\n", tuple.protocol as u8);
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn connection_tuple_uses_src_and_remote_names() {
         let t = ConnectionTuple {
-            server_addr: "192.0.2.1:40001".parse().unwrap(),
+            local_addr: "192.0.2.1:40001".parse().unwrap(),
             remote_addr: "93.184.216.34:443".parse().unwrap(),
             protocol: ConnectionProtocol::Tcp,
         };

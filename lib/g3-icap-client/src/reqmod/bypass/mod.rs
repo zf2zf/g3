@@ -134,6 +134,7 @@ impl IcapReqmodClient {
             copy_config,
             idle_checker,
             client_addr: None,
+            listen_addr: None,
             client_username: None,
             connection_tuple: None,
             keylog_buffer: None,
@@ -152,6 +153,8 @@ pub struct BypassAdapter<I: IdleCheck> {
     copy_config: StreamCopyConfig,
     idle_checker: I,
     client_addr: Option<SocketAddr>,
+    /// 代理监听地址（客户端连进来的本端地址），序列化成 X-Proxy-Dst-IP/Port
+    listen_addr: Option<SocketAddr>,
     client_username: Option<arcstr::ArcStr>,
     /* added for connection tuple */
     connection_tuple: Option<ConnectionTuple>,
@@ -181,6 +184,7 @@ impl<I: IdleCheck> BypassAdapter<I> {
             copy_config,
             idle_checker,
             client_addr: None,
+            listen_addr: None,
             client_username: None,
             connection_tuple: None,
             keylog_buffer: None,
@@ -198,6 +202,12 @@ impl<I: IdleCheck> BypassAdapter<I> {
         self.client_addr = Some(addr);
     }
 
+    /// 记录代理这一侧的监听地址，最终以 `X-Proxy-Dst-IP` / `X-Proxy-Dst-Port`
+    /// 头送给 ICAP，与 `set_client_addr` 一起构成入向五元组。
+    pub fn set_listen_addr(&mut self, addr: SocketAddr) {
+        self.listen_addr = Some(addr);
+    }
+
     /// 记录客户端用户名（以 X-Client-Username / X-Authenticated-User 头回传）。
     pub fn set_client_username(&mut self, user: arcstr::ArcStr) {
         self.client_username = Some(user);
@@ -211,7 +221,7 @@ impl<I: IdleCheck> BypassAdapter<I> {
     }
 
     /* added for connection tuple - data channel 5-tuple */
-    /// 注入数据通道五元组（会以 X-Proxy-IP / X-Remote-IP / X-Proto-P 头回传）。
+    /// 注入数据通道出向五元组（会以 X-Proxy-Src-IP / X-Remote-IP / X-Proto-P 头回传）。
     pub fn set_connection_tuple(&mut self, tuple: ConnectionTuple) {
         self.connection_tuple = Some(tuple);
     }
@@ -247,6 +257,10 @@ impl<I: IdleCheck> BypassAdapter<I> {
         }
         if let Some(addr) = self.client_addr {
             crate::serialize::add_client_addr(data, addr);
+        }
+        // 入向五元组的代理一端：与上面的 X-Client-* 连成一条链
+        if let Some(addr) = self.listen_addr {
+            crate::serialize::add_proxy_dst_addr(data, addr);
         }
         if let Some(ref user) = self.client_username {
             crate::serialize::add_client_username(data, user);
@@ -1861,11 +1875,12 @@ mod tests {
             .await
             .unwrap();
         adapter.set_client_addr("203.0.113.7:5555".parse().unwrap());
+        adapter.set_listen_addr("192.0.2.1:8080".parse().unwrap());
         let session_id = uuid::Uuid::parse_str("6b3f1c2a-0d4e-5a6b-8c9d-0e1f2a3b4c5d").unwrap();
         adapter.set_client_session_id(session_id);
         adapter.set_client_username(arcstr::ArcStr::from("alice"));
         adapter.set_connection_tuple(ConnectionTuple {
-            server_addr: "192.0.2.1:8080".parse().unwrap(),
+            local_addr: "192.0.2.1:40001".parse().unwrap(),
             remote_addr: "198.51.100.9:21".parse().unwrap(),
             protocol: ConnectionProtocol::Tcp,
         });
@@ -1923,14 +1938,18 @@ mod tests {
             "X-Body-Framing: content-length\r\n",
             // 会话 ID 必须不带 `-`
             "X-Client-Session-ID: 6b3f1c2a0d4e5a6b8c9d0e1f2a3b4c5d\r\n",
+            // 入向五元组：client ↔ proxy 监听地址
             "X-Client-IP: 203.0.113.7\r\n",
             "X-Client-Port: 5555\r\n",
+            "X-Proxy-Dst-IP: 192.0.2.1\r\n",
+            "X-Proxy-Dst-Port: 8080\r\n",
             "X-Client-Username: alice\r\n",
             "X-Authenticated-User: TG9jYWw6Ly9hbGljZQ==\r\n",
-            "X-Proxy-IP: 192.0.2.1\r\n",
-            "X-Proxy-PORT: 8080\r\n",
+            // 出向五元组：proxy 出向本端 ↔ upstream
+            "X-Proxy-Src-IP: 192.0.2.1\r\n",
+            "X-Proxy-Src-Port: 40001\r\n",
             "X-Remote-IP: 198.51.100.9\r\n",
-            "X-Remote-PORT: 21\r\n",
+            "X-Remote-Port: 21\r\n",
             "X-Proto-P: 6\r\n",
             "X-TLS-CIPHER-SUITE: 4866\r\n",
             &format!("X-TLS-SERVER-RANDOM: {server_random}\r\n"),

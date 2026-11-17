@@ -26,8 +26,9 @@
 //! 接收并发）、idle 超时检查。
 //!
 //! 本模块还附带本机审计扩展（非 RFC 3507 要求）：
-//! `H2RequestAdapter::push_extended_headers` 会追加 `X-Proxy-IP` / `X-Proxy-PORT` /
-//! `X-Remote-IP` / `X-Remote-PORT` / `X-Proto-P` 五元组（来自 [`ConnectionTuple`]）与
+//! `H2RequestAdapter::push_extended_headers` 会追加 `X-Proxy-Src-IP` / `X-Proxy-Src-Port` /
+//! `X-Remote-IP` / `X-Remote-Port` / `X-Proto-P` 出向五元组（来自 [`ConnectionTuple`]）、
+//! `X-Proxy-Dst-IP` / `X-Proxy-Dst-Port` 入向监听端与
 //! `X-TLS-VERSION` / `X-TLS-CIPHER-SUITE` / `X-TLS-SERVER-RANDOM` 以及逐条 keylog 头
 //! （`X-TLS-MASTER-SECRET`、`X-TLS-CLIENT-TRAFFIC-SECRET` 等，来自 `TlsKeyLogBuffer`），
 //! 供 ICAP 侧做 repid 审计与解密取证。
@@ -124,6 +125,7 @@ impl IcapReqmodClient {
             http_req_add_no_via_header,
             idle_checker,
             client_addr: None,
+            listen_addr: None,
             client_username: None,
             /* added by wming for repid audit */
             connection_tuple: None,
@@ -153,10 +155,12 @@ pub struct H2RequestAdapter<I: IdleCheck> {
     idle_checker: I,
     // 客户端地址，序列化成 X-Client-IP / X-Client-Port 上报
     client_addr: Option<SocketAddr>,
+    // 代理监听地址，序列化成 X-Proxy-Dst-IP / X-Proxy-Dst-Port 上报
+    listen_addr: Option<SocketAddr>,
     // 用户名（可为空），序列化成 X-Client-Username / X-Authenticated-User 上报
     client_username: Option<ArcStr>,
     /* added by wming for repid audit */
-    // 五元组，序列化成 X-Proxy-IP/PORT、X-Remote-IP/PORT、X-Proto-P 上报
+    // 出向五元组，序列化成 X-Proxy-Src-IP/Port、X-Remote-IP/Port、X-Proto-P 上报
     connection_tuple: Option<ConnectionTuple>,
     // TLS keylog 缓冲区，序列化成 X-TLS-* 头上报（供 ICAP 侧解密审计）
     keylog_buffer: Option<Arc<TlsKeyLogBuffer>>,
@@ -229,14 +233,20 @@ impl<I: IdleCheck> H2RequestAdapter<I> {
         self.client_addr = Some(addr);
     }
 
+    /// 设置代理监听地址，将以上报 `X-Proxy-Dst-IP` / `X-Proxy-Dst-Port`，
+    /// 与 `set_client_addr` 一起构成入向五元组。
+    pub fn set_listen_addr(&mut self, addr: SocketAddr) {
+        self.listen_addr = Some(addr);
+    }
+
     /// 设置客户端用户名，将以上报 `X-Client-Username` / `X-Authenticated-User`。
     pub fn set_client_username(&mut self, user: ArcStr) {
         self.client_username = Some(user);
     }
 
     /* added by wming for repid audit */
-    /// 设置连接五元组，将以上报 `X-Proxy-IP` / `X-Proxy-PORT` /
-    /// `X-Remote-IP` / `X-Remote-PORT` / `X-Proto-P`。
+    /// 设置出向连接五元组，将以上报 `X-Proxy-Src-IP` / `X-Proxy-Src-Port` /
+    /// `X-Remote-IP` / `X-Remote-Port` / `X-Proto-P`。
     pub fn set_connection_tuple(&mut self, tuple: ConnectionTuple) {
         self.connection_tuple = Some(tuple);
     }
@@ -282,6 +292,10 @@ impl<I: IdleCheck> H2RequestAdapter<I> {
         if let Some(addr) = self.client_addr {
             crate::serialize::add_client_addr(data, addr);
         }
+        // 入向五元组的代理一端：与上面的 X-Client-* 连成一条链
+        if let Some(addr) = self.listen_addr {
+            crate::serialize::add_proxy_dst_addr(data, addr);
+        }
         if let Some(user) = &self.client_username {
             crate::serialize::add_client_username(data, user);
         }
@@ -294,7 +308,7 @@ impl<I: IdleCheck> H2RequestAdapter<I> {
             data.put_slice(b"\r\n");
         }
         /* added by wming for repid audit */
-        // 五元组：X-Proxy-IP/PORT、X-Remote-IP/PORT、X-Proto-P
+        // 出向五元组：X-Proxy-Src-IP/Port、X-Remote-IP/Port、X-Proto-P
         if let Some(ref tuple) = self.connection_tuple {
             crate::serialize::add_connection_tuple(data, tuple);
         }
