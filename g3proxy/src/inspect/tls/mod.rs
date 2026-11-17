@@ -709,7 +709,7 @@ where
 
                 // 数据通道四元组：用于将上传流量与控制通道会话关联
                 let data_channel_tuple = Some(ConnectionTuple {
-                    server_addr: self.ctx.connect_notes.client_addr,
+                    local_addr: self.ctx.connect_notes.client_addr,
                     remote_addr: self.ctx.connect_notes.server_addr,
                     protocol: ConnectionProtocol::Tcp,
                 });

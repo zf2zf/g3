@@ -205,7 +205,7 @@ where
                 if is_ftp_server {
                     // 记录本条数据通道的四元组，供控制通道侧后续关联上传内容检查
                     let data_channel_tuple = Some(ConnectionTuple {
-                        server_addr: self.ctx.connect_notes.client_addr,
+                        local_addr: self.ctx.connect_notes.client_addr,
                         remote_addr: self.ctx.connect_notes.server_addr,
                         protocol: ConnectionProtocol::Tcp,
                     });

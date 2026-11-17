@@ -145,6 +145,7 @@ where
             max_idle_count: self.ctx.max_idle_count,
             copy_config: self.ctx.server_config.limited_copy_config(),
             client_addr: Some(self.ctx.task_notes.client_addr),
+            listen_addr: Some(self.ctx.task_notes.server_addr),
             username: None,
             framing: g3_icap_client::reqmod::ftp::build_ftp_framing(
                 &upload_info.ftp_command,
@@ -238,9 +239,11 @@ where
                                 }
                             };
 
-                            // 用本数据连接的实际两端构造 ICAP 连接四元组
+                            // 数据通道出向五元组：代理出向本端 ↔ FTP 服务器。
+                            // 注意不能用 task_notes.client_addr——那是下游客户端地址，
+                            // 与 X-Client-IP 重复且会丢掉真实的本端出向地址。
                             let data_channel_tuple = ConnectionTuple {
-                                server_addr: ctx.task_notes.client_addr,
+                                local_addr: ctx.connect_notes.client_addr,
                                 remote_addr: ctx.connect_notes.server_addr,
                                 protocol: ConnectionProtocol::Tcp,
                             };
@@ -251,6 +254,7 @@ where
                                 max_idle_count: ctx.max_idle_count,
                                 copy_config: ctx.server_config.limited_copy_config(),
                                 client_addr: Some(ctx.task_notes.client_addr),
+                                listen_addr: Some(ctx.task_notes.server_addr),
                                 username: None,
                                 framing: g3_icap_client::reqmod::ftp::build_ftp_framing(
                                     &upload_info.ftp_command,

@@ -80,6 +80,8 @@ pub(crate) struct UploadAuditContext {
     /// 流拷贝的速率/大小限制配置
     pub(crate) copy_config: StreamCopyConfig,
     pub(crate) client_addr: Option<SocketAddr>,
+    /// 代理监听地址：客户端连进来的本端地址，序列化成 X-Proxy-Dst-IP/Port
+    pub(crate) listen_addr: Option<SocketAddr>,
     /// 任务用户名，随审计头一并上报
     pub(crate) username: Option<arcstr::ArcStr>,
     /// 协议封装：合成请求头字节 + 协议来源标签
@@ -391,6 +393,10 @@ where
     };
     if let Some(addr) = audit_ctx.client_addr {
         adapter.set_client_addr(addr);
+    }
+    // 入向五元组的代理一端：客户端连进来的监听地址
+    if let Some(addr) = audit_ctx.listen_addr {
+        adapter.set_listen_addr(addr);
     }
     if let Some(username) = audit_ctx.username {
         adapter.set_client_username(username);

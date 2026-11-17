@@ -321,6 +321,8 @@ where
         {
             Ok(mut adapter) => {
                 adapter.set_client_addr(self.ctx.task_notes.client_addr);
+                // 入向五元组的代理一端；隧道尚未建立，故不出向 tuple
+                adapter.set_listen_addr(self.ctx.task_notes.server_addr);
                 adapter.set_client_session_id(self.ctx.task_notes.session_id);
                 adapter.set_protocol_tag(
                     upload_audit::scheme_tag(self.ctx.over_tls()),

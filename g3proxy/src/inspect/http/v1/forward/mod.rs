@@ -264,6 +264,8 @@ impl<'a, SC: ServerConfig> H1ForwardTask<'a, SC> {
             }
         };
         adapter.set_client_addr(self.ctx.task_notes.client_addr);
+        // 入向五元组的代理一端：客户端连进来的监听地址
+        adapter.set_listen_addr(self.ctx.task_notes.server_addr);
         adapter.set_client_session_id(self.ctx.task_notes.session_id);
         if let Some(username) = self.ctx.raw_user_name() {
             adapter.set_client_username(username.clone());
@@ -271,7 +273,7 @@ impl<'a, SC: ServerConfig> H1ForwardTask<'a, SC> {
         /* added by wming for repid audit */
         // 注入真实连接五元组，便于审计侧按会话还原收发两端
         let tuple = ConnectionTuple {
-            server_addr: self.ctx.connect_notes.client_addr,
+            local_addr: self.ctx.connect_notes.client_addr,
             remote_addr: self.ctx.connect_notes.server_addr,
             protocol: ConnectionProtocol::Tcp,
         };

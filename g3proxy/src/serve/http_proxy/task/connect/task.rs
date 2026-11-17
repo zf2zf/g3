@@ -625,7 +625,7 @@ impl HttpProxyConnectTask {
                 self.tcp_notes
                     .next
                     .map(|remote_addr| g3_icap_client::reqmod::ConnectionTuple {
-                        server_addr: local_addr,
+                        local_addr,
                         remote_addr,
                         protocol: g3_icap_client::reqmod::ConnectionProtocol::Tcp,
                     })
@@ -637,6 +637,7 @@ impl HttpProxyConnectTask {
                 max_idle_count: self.ctx.server_config.task_max_idle_count(),
                 copy_config: self.ctx.server_config.limited_copy_config(),
                 client_addr: Some(self.task_notes.client_addr()),
+                listen_addr: Some(self.task_notes.server_addr()),
                 username: None,
                 framing: g3_icap_client::reqmod::ftp::build_ftp_framing(
                     &upload_info.ftp_command,

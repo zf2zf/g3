@@ -377,6 +377,8 @@ where
         };
 
         bypass.set_client_addr(self.ctx.task_notes.client_addr);
+        // 入向五元组的代理一端：客户端连进来的监听地址
+        bypass.set_listen_addr(self.ctx.task_notes.server_addr);
         bypass.set_client_session_id(self.ctx.task_notes.session_id);
         if let Some(username) = self.ctx.raw_user_name() {
             bypass.set_client_username(username.clone());
@@ -385,7 +387,7 @@ where
         /* added by wming for repid audit */
         // 把客户端-代理连接四元组告知 ICAP，便于其审计日志关联 repid
         let tuple = ConnectionTuple {
-            server_addr: self.ctx.connect_notes.client_addr,
+            local_addr: self.ctx.connect_notes.client_addr,
             remote_addr: self.ctx.connect_notes.server_addr,
             protocol: ConnectionProtocol::Tcp,
         };
