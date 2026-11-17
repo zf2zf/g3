@@ -84,14 +84,18 @@ X-Transformed-From: HTTPS
 X-Http-Version: 2.0
 X-Body-Framing: content-length
 X-Client-Session-ID: 3cfedfcbdce311f1af9c1db8b9f0da3c
+# 入向五元组：client ↔ proxy 监听地址
 X-Client-IP: 203.0.113.7
 X-Client-Port: 5555
+X-Proxy-Dst-IP: 192.0.2.1
+X-Proxy-Dst-Port: 8080
 X-Client-Username: alice
 X-Authenticated-User: TG9jYWw6Ly9hbGljZQ==
-X-Proxy-IP: 192.0.2.1
-X-Proxy-PORT: 8080
+# 出向五元组：proxy 出向本端 ↔ upstream
+X-Proxy-Src-IP: 192.0.2.1
+X-Proxy-Src-Port: 40001
 X-Remote-IP: 198.51.100.9
-X-Remote-PORT: 21
+X-Remote-Port: 21
 X-Proto-P: 6
 X-TLS-VERSION: TLSv1.3
 X-TLS-CIPHER-SUITE: 4866
@@ -115,10 +119,14 @@ Encapsulated: req-hdr=0, req-body=<offset>
 - `X-Client-Session-ID`：本次上报所属的客户端连接，不带 `-` 的 UUID；同一条长连接
   上的多次上报取值相同，审计侧据此把同一会话的多个请求关联起来。
 - `X-Client-IP` / `X-Client-Port`：发起上传的客户端地址。
+- `X-Proxy-Dst-IP` / `X-Proxy-Dst-Port`：客户端连进来的代理监听地址。
+  与上面两条一起构成**入向五元组**。
 - `X-Client-Username` 明文用户名；`X-Authenticated-User` 是
   base64(`Local://<用户名>`)，沿用 Squid 系 ICAP 生态的惯例，有些检测模块只认后者。
-- `X-Proxy-IP` / `X-Proxy-PORT` / `X-Remote-IP` / `X-Remote-PORT` / `X-Proto-P`：
-  连接四元组（代理侧地址与远端地址、协议号，TCP=6），供审计侧关联 repid。
+- `X-Proxy-Src-IP` / `X-Proxy-Src-Port` / `X-Remote-IP` / `X-Remote-Port` / `X-Proto-P`：
+  **出向五元组**，代理出向本端地址与上游服务器地址、协议号（TCP=6），供审计侧关联 repid。
+  CONNECT / Upgrade 上报发生在隧道建立之前，此时出向 socket 尚不存在，因此不发这两组
+  出向头，审计侧必须能接受它们缺失。
 - `X-TLS-*`：TLS 会话的版本、加密套件、两个握手随机数（通用四条）与本次握手的密钥
   （TLS 1.2 的 `X-TLS-MASTER-SECRET`，TLS 1.3 的四条流量密钥加 `X-TLS-EXPORTER-SECRET`），
   审计服务用它解密对应会话。

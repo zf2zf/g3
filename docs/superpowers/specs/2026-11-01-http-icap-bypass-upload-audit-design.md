@@ -1,7 +1,7 @@
 # HTTP 旁路上传审计（ICAP bypass audit）设计
 
 日期：2026-11-01
-状态：待批准
+状态：已实现（头名此后按 `2026-11-17-icap-bidirectional-5tuple-design.md` 更新为双向五元组）
 范围：`lib/g3-icap-client`（新增公共管线、FTP 下沉）、`g3proxy`（HTTP/1、HTTP/2 两处接入点）
 
 ## 1. 意图与背景
@@ -155,7 +155,8 @@ BypassEndState / BypassErrorKind     // 由现 FtpAdaptationEndState / FtpAdapta
 HTTP/1 形态文本的做法（该逻辑在 `bypass` 内由调用方提供 framing 字节，不搬库代码）。
 
 **各接入点扩展头取值（统一约定）**：四元组一律取该请求实际收发两端的 socket 地址
-（客户端↔g3proxy 用 X-Client-*，g3proxy↔真实上游/下一跳用 X-Proxy-IP/X-Remote-IP 系列，
+（客户端↔g3proxy 用 X-Client-* + X-Proxy-Dst-* 入向，
+g3proxy↔真实上游/下一跳用 X-Proxy-Src-*/X-Remote-* 出向，
 显式代理的下一跳即真实服务器）；keylog 仅在该通路握有 TLS 会话密钥日志时附带
 （TLS 拦截/解密路径有，明文 h1 客户端侧无），与现有 wming 各入口的实际取值方式保持一致。
 
@@ -207,7 +208,8 @@ Allow: 204
 X-Transformed-From: FTP | HTTP/1.0 | HTTP/2.0
 X-Client-IP / X-Client-Port
 X-Username（如有）
-X-Proxy-IP / X-Proxy-PORT / X-Remote-IP / X-Remote-PORT / X-Proto-P
+X-Client-IP / X-Client-Port / X-Proxy-Dst-IP / X-Proxy-Dst-Port（入向）
+X-Proxy-Src-IP / X-Proxy-Src-Port / X-Remote-IP / X-Remote-Port / X-Proto-P（出向）
 X-TLS-VERSION / X-TLS-CIPHER / X-TLS-SERVER_RANDOM / X-TLS-KeyLog…（如启用 keylog）
 Encapsulated: req-hdr=0, req-body=<len>
 

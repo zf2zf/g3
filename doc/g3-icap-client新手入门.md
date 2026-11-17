@@ -129,14 +129,16 @@ X-Transformed-From: HTTPS␍␊                                      ← 扩展�
 X-Http-Version: 1.1␍␊                                            ← HTTP 专属：原始请求版本
 X-Body-Framing: content-length␍␊                                 ← 上传旁路才有：请求体成帧方式
 X-Client-Session-ID: 3cfedfcbdce311f1af9c1db8b9f0da3c␍␊        ← 本机扩展：所属客户端连接，同一条长连接多次上报取值相同
-X-Client-IP: 10.0.0.5␍␊
+X-Client-IP: 10.0.0.5␍␊                                        ← 入向五元组：client ↔ proxy 监听
 X-Client-Port: 52334␍␊
+X-Proxy-Dst-IP: 172.16.0.2␍␊                                    ← 代理监听地址（客户端连进来的那一端）
+X-Proxy-Dst-Port: 8080␍␊
 X-Client-Username: alice␍␊
 X-Authenticated-User: TG9jYWw6Ly9hbGljZQ==␍␊                       ← base64("Local://alice")
-X-Proxy-IP: 172.16.0.2␍␊
-X-Proxy-PORT: 8080␍␊
+X-Proxy-Src-IP: 172.16.0.2␍␊                                    ← 出向五元组：proxy 出向本端 ↔ upstream
+X-Proxy-Src-Port: 40001␍␊
 X-Remote-IP: 93.184.216.34␍␊
-X-Remote-PORT: 443␍␊
+X-Remote-Port: 443␍␊
 X-Proto-P: 6␍␊
 X-TLS-VERSION: TLSv1.3␍␊
 X-TLS-CIPHER-SUITE: 4866␍␊
@@ -177,11 +179,12 @@ Content-Length / chunked / 无限流无关。
 | `X-Http-Version` | `1.0` / `1.1` / `2.0` | HTTP Adapter / 上传旁路 Adapter | 原始请求版本；`X-Transformed-From` 为 `HTTP` / `HTTPS` 时才有 |
 | `X-Body-Framing` | `content-length` / `chunked` / `stream` | 上传旁路 Adapter | 请求体在客户端侧的成帧方式 |
 | `X-Client-Session-ID` | 32 位 hex（不带 `-` 的 UUID） | `serialize/header.rs`（本机扩展） | 本次上报所属的客户端连接；同一条长连接上的多次上报取值相同，审计侧据此把同一会话的多个请求串起来。仅 HTTP/HTTPS 路径填写 |
-| `X-Client-IP` / `X-Client-Port` | IP / 数字 | `serialize/header.rs:54` | 发起请求的客户端地址 |
+| `X-Client-IP` / `X-Client-Port` | IP / 数字 | `serialize/header.rs` | 发起请求的客户端地址（入向五元组的一端） |
+| `X-Proxy-Dst-IP` / `X-Proxy-Dst-Port` | IP / 数字 | `serialize/header.rs`（本机扩展） | 客户端连进来的代理**监听地址**；与上一条构成入向五元组 |
 | `X-Client-Username` | 明文用户名 | `serialize/header.rs:59` | 认证用户名 |
 | `X-Authenticated-User` | base64(`Local://<user>`) | 同上 | 兼容 ICAP 生态（如 Squid）的认证头 |
-| `X-Proxy-IP` / `X-Proxy-PORT` | IP / 数字 | `serialize/header.rs:17`（本机扩展） | 代理本机（server 侧）地址 |
-| `X-Remote-IP` / `X-Remote-PORT` | IP / 数字 | 同上 | 上游目标服务器地址 |
+| `X-Proxy-Src-IP` / `X-Proxy-Src-Port` | IP / 数字 | `serialize/header.rs`（本机扩展） | 代理**出向本端**地址（建立上游连接时绑定的本地 socket）；与下面两条构成出向五元组 |
+| `X-Remote-IP` / `X-Remote-Port` | IP / 数字 | 同上 | 上游目标服务器地址 |
 | `X-Proto-P` | `6`(TCP) / `17`(UDP) | 同上 | IANA 协议号，供审计服务关联五元组（repid audit） |
 | `X-TLS-VERSION` | 如 `TLSv1.3` | `serialize/header.rs`（本机扩展） | TLS 版本 |
 | `X-TLS-CIPHER-SUITE` | 整数 | 同上 | 协商的加密套件的线上编号（IANA 两字节值的十进制，`TLS_AES_256_GCM_SHA384` = `0x1302` → `4866`）|
@@ -385,7 +388,7 @@ journalctl -u g3proxy -f --grep 'Bypass ICAP audit header' -o cat
   （`service/client.rs:47`），排查"上报卡住"时可先看 ICAP 服务端是否半关闭。
 - **keylog 是敏感数据**：`X-TLS-*` 头会把解密秘密发给 ICAP 服务，网络路径与
   ICAP 服务器的保管能力要按密钥级别评估；控制字符已被过滤但信任边界仍是明文头。
-- 本机扩展（注释 `added by wming for repid audit` / `X-Proxy-IP` 等）不在上游
+- 本机扩展（注释 `added by wming for repid audit` / `X-Proxy-Src-IP` 等）不在上游
   标准 g3 中，与上游合并时注意保留。
 
 ---

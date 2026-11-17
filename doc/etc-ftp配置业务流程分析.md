@@ -302,8 +302,8 @@ let audit_ctx = FtpUploadAuditContext {
 
     // 🔴 五元组（本地添加，wming/repid audit）
     data_channel_tuple: Some(ConnectionTuple {
-        server_addr: proxy_local_addr,        // → ICAP 头: X-Proxy-IP / X-Proxy-PORT
-        remote_addr: ftp_server_addr,         // → ICAP 头: X-Remote-IP / X-Remote-PORT
+        local_addr:  proxy_local_addr,        // → ICAP 头: X-Proxy-Src-IP / X-Proxy-Src-Port
+        remote_addr: ftp_server_addr,         // → ICAP 头: X-Remote-IP / X-Remote-Port
         protocol:     ConnectionProtocol::Tcp // → ICAP 头: X-Proto-P: 6
     }),
 
@@ -319,7 +319,8 @@ let audit_ctx = FtpUploadAuditContext {
 let mut adapter = icap_client.ftp_upload_audit_adapter(...).await?;
 
 adapter.set_client_addr(addr);           // → X-Client-IP, X-Client-Port
-adapter.set_connection_tuple(tuple);     // → X-Proxy-IP, X-Proxy-PORT, X-Remote-IP, X-Remote-PORT, X-Proto-P
+adapter.set_listen_addr(listen_addr);    // → X-Proxy-Dst-IP, X-Proxy-Dst-Port（代理监听地址）
+adapter.set_connection_tuple(tuple);     // → X-Proxy-Src-IP, X-Proxy-Src-Port, X-Remote-IP, X-Remote-Port, X-Proto-P
 adapter.set_keylog_buffer(keylog);       // → X-TLS-VERSION, X-TLS-CIPHER-SUITE, X-TLS-CLIENT-RANDOM,
                                            //   X-TLS-SERVER-RANDOM, X-TLS-MASTER-SECRET(1.2)/各流量密钥(1.3)
 
@@ -338,12 +339,14 @@ Content-Type: application/octet-stream
 X-FTP-Command: STOR
 Transfer-Encoding: chunked
 X-Transformed-From: FTP                       ← FTP 审计标识
-X-Client-IP: 192.168.1.100                   ← client_addr
+X-Client-IP: 192.168.1.100                   ← 入向五元组 · 客户端
 X-Client-Port: 54321
-X-Proxy-IP: 20.20.136.218                    ← ▲ 五元组 · 代理侧
-X-Proxy-PORT: 44321
-X-Remote-IP: 10.20.79.186                    ← ▲ 五元组 · 远端
-X-Remote-PORT: 21
+X-Proxy-Dst-IP: 20.20.136.100                ← 入向五元组 · 代理监听地址
+X-Proxy-Dst-Port: 8080
+X-Proxy-Src-IP: 20.20.136.218                ← 出向五元组 · 代理出向本端
+X-Proxy-Src-Port: 44321
+X-Remote-IP: 10.20.79.186                    ← 出向五元组 · 远端
+X-Remote-Port: 21
 X-Proto-P: 6                                  ← ▲ 五元组 · TCP
 X-TLS-VERSION: TLSv1.3                        ← █ TLS KeyLog (仅 FTPS)
 X-TLS-CIPHER-SUITE: 4866                      ← █ TLS KeyLog (0x1302)
@@ -887,7 +890,8 @@ enum TlsUpstreamType {
 |------|------|------|
 | FtpUploadAuditContext (五元组+keylog) | `g3proxy/src/serve/ftp_proxy/audit_bridge.rs` | `data_channel_tuple` + `keylog_buffer` 字段 |
 | ConnectionTuple 数据结构 | `lib/g3-icap-client/src/reqmod/mod.rs` | 五元组：proxy IP:Port + remote IP:Port + protocol |
-| add_connection_tuple() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-Proxy-IP, X-Proxy-PORT, X-Remote-IP, X-Remote-PORT, X-Proto-P |
+| add_connection_tuple() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-Proxy-Src-IP, X-Proxy-Src-Port, X-Remote-IP, X-Remote-Port, X-Proto-P（出向） |
+| add_proxy_dst_addr() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-Proxy-Dst-IP, X-Proxy-Dst-Port（入向监听端） |
 | TlsKeyLogBuffer | `lib/g3-types/src/net/tls/keylog.rs` | NSS 格式 KeyLog 缓冲，最大 100 条/连接 |
 | add_keylog_headers() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-TLS-VERSION, X-TLS-CIPHER-SUITE, X-TLS-CLIENT-RANDOM, X-TLS-SERVER-RANDOM, 逐条密钥 |
 | FtpUploadAdapter (FTP→ICAP 适配器) | `lib/g3-icap-client/src/reqmod/ftp/mod.rs` | chunked 转发 + fail-open 设计 |
