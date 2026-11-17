@@ -6,8 +6,9 @@
 //! ICAP 扩展头部字段拼装函数集合（crate 内部使用）。
 //!
 //! 每个 `add_*` 函数向头部缓冲区追加一组 "Name: value\r\n" 形式的 ICAP 头：
-//! - `add_connection_tuple`：X-Proxy-IP/PORT、X-Remote-IP/PORT、X-Proto-P 五元组，
-//!   供审计侧还原连接归属（repid 审计场景，见 wming 添加的标记）；
+//! - `add_connection_tuple`：X-Proxy-Src-IP/Port、X-Remote-IP/Port、X-Proto-P 出向五元组，
+//!   供审计侧还原连接归属（repid 审计场景）；
+//! - `add_proxy_dst_addr`：X-Proxy-Dst-IP/Port 入向五元组的代理监听端；
 //! - `add_keylog_headers`：X-TLS-VERSION / X-TLS-CIPHER-SUITE / X-TLS-CLIENT-RANDOM /
 //!   X-TLS-SERVER-RANDOM 以及各密钥日志对应的 X-TLS-* 头，值中的 ASCII 控制字符会被替换为空格，
 //!   防止恶意 keylog 内容注入伪造头部（header injection）；
@@ -30,13 +31,22 @@ use g3_types::net::{HttpHeaderMap, TlsKeyLogBuffer};
 /* added by wming for repid audit */
 use crate::reqmod::ConnectionTuple;
 
-/// 追加五元组信息头：X-Proxy-IP/PORT（服务端一侧地址）、X-Remote-IP/PORT
-/// （对端地址）、X-Proto-P（传输协议的 IANA 协议号，TCP=6、UDP=17）。
+/// 追加入向五元组的代理一端：`X-Proxy-Dst-IP` / `X-Proxy-Dst-Port`，
+/// 即客户端连进来的那个监听地址。与 `add_client_addr` 一起构成
+/// 「client ↔ proxy 监听地址」这条入向链。
+pub(crate) fn add_proxy_dst_addr(buf: &mut Vec<u8>, addr: SocketAddr) {
+    let _ = write!(buf, "X-Proxy-Dst-IP: {}\r\n", addr.ip());
+    let _ = write!(buf, "X-Proxy-Dst-Port: {}\r\n", addr.port());
+}
+
+/// 追加出向五元组：`X-Proxy-Src-IP` / `X-Proxy-Src-Port`（代理出向本端）、
+/// `X-Remote-IP` / `X-Remote-Port`（上游服务器）、`X-Proto-P`
+/// （传输层协议的 IANA 协议号，TCP=6、UDP=17）。
 pub fn add_connection_tuple(buf: &mut Vec<u8>, tuple: &ConnectionTuple) {
-    let _ = write!(buf, "X-Proxy-IP: {}\r\n", tuple.server_addr.ip());
-    let _ = write!(buf, "X-Proxy-PORT: {}\r\n", tuple.server_addr.port());
+    let _ = write!(buf, "X-Proxy-Src-IP: {}\r\n", tuple.server_addr.ip());
+    let _ = write!(buf, "X-Proxy-Src-Port: {}\r\n", tuple.server_addr.port());
     let _ = write!(buf, "X-Remote-IP: {}\r\n", tuple.remote_addr.ip());
-    let _ = write!(buf, "X-Remote-PORT: {}\r\n", tuple.remote_addr.port());
+    let _ = write!(buf, "X-Remote-Port: {}\r\n", tuple.remote_addr.port());
     let _ = write!(buf, "X-Proto-P: {}\r\n", tuple.protocol as u8);
 }
 
@@ -122,4 +132,55 @@ pub(crate) fn add_shared(buf: &mut Vec<u8>, headers: &HttpHeaderMap) {
         buf.put_slice(value.as_bytes());
         buf.put_slice(b"\r\n");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reqmod::{ConnectionProtocol, ConnectionTuple};
+
+    fn tuple_headers(t: &ConnectionTuple) -> String {
+        let mut buf = Vec::new();
+        add_connection_tuple(&mut buf, t);
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn proxy_dst_addr_ipv4() {
+        let mut buf = Vec::new();
+        add_proxy_dst_addr(&mut buf, "192.0.2.1:8080".parse().unwrap());
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "X-Proxy-Dst-IP: 192.0.2.1\r\nX-Proxy-Dst-Port: 8080\r\n"
+        );
+    }
+
+    #[test]
+    fn proxy_dst_addr_ipv6() {
+        let mut buf = Vec::new();
+        add_proxy_dst_addr(&mut buf, "[2001:db8::1]:8080".parse().unwrap());
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "X-Proxy-Dst-IP: 2001:db8::1\r\nX-Proxy-Dst-Port: 8080\r\n"
+        );
+    }
+
+    #[test]
+    fn connection_tuple_uses_src_and_remote_names() {
+        let t = ConnectionTuple {
+            server_addr: "192.0.2.1:40001".parse().unwrap(),
+            remote_addr: "93.184.216.34:443".parse().unwrap(),
+            protocol: ConnectionProtocol::Tcp,
+        };
+        let s = tuple_headers(&t);
+        assert!(s.contains("X-Proxy-Src-IP: 192.0.2.1\r\n"), "{s}");
+        assert!(s.contains("X-Proxy-Src-Port: 40001\r\n"), "{s}");
+        assert!(s.contains("X-Remote-IP: 93.184.216.34\r\n"), "{s}");
+        assert!(s.contains("X-Remote-Port: 443\r\n"), "{s}");
+        assert!(s.contains("X-Proto-P: 6\r\n"), "{s}");
+        // 旧头名必须彻底消失
+        assert!(!s.contains("X-Proxy-IP:"), "旧头名残留: {s}");
+        assert!(!s.contains("X-Proxy-PORT:"), "旧头名残留: {s}");
+        assert!(!s.contains("X-Remote-PORT:"), "旧头名残留: {s}");
+    }
 }
