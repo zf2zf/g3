@@ -19,9 +19,12 @@ ICAP 上报时会附带连接标识头，供审计侧（repid）把一条上报�
 
 1. **入向缺一端**：审计侧拿到 `X-Client-IP:Port` 却不知道客户端连的是代理哪个监听地址。
    多监听端口部署下无法区分流量进入的是哪个 server。
-2. **FTP 数据通道上报了错误地址**：`g3proxy/src/inspect/ftp/upload_data.rs:242` 把
-   `task_notes.client_addr`（客户端地址）填进了 `ConnectionTuple::server_addr`
-   （本应是代理出向本端地址），与 `X-Client-IP` 重复，出向本端因此丢失。
+2. **FTP 数据通道上报了错误地址**：`g3proxy/src/inspect/ftp/upload_data.rs:242` 在
+   `intercept_pending` 里重新构造了一份局部 `data_channel_tuple`，按名遮蔽了结构体上由
+   `inspect/stream/object.rs` / `inspect/tls/mod.rs` 传入的 `self.data_channel_tuple` 字段。
+   这份局部值把 `task_notes.client_addr`（客户端地址）填进了
+   `ConnectionTuple::server_addr`（本应是代理出向本端地址），与 `X-Client-IP` 重复，
+   出向本端因此丢失。
    根因是 `ConnectionTuple::server_addr` 字段名有歧义——它既可能被理解为"代理监听地址"，
    也可能被理解为"本地地址"。
 3. **头名大小写不一致**：`X-Client-Port` 小写 `Port`，`X-Proxy-PORT` / `X-Remote-PORT`
@@ -178,22 +181,23 @@ pub fn add_connection_tuple(buf: &mut Vec<u8>, tuple: &ConnectionTuple);
 
 | 调用点 | 改动 |
 |---|---|
-| `src/inspect/ftp/upload_data.rs` | `ConnectionTuple::server_addr` 改填 `ctx.connect_notes.client_addr`（出向本端）；`UploadAuditContext.listen_addr` 填 `ctx.task_notes.server_addr` |
-| `src/inspect/stream/object.rs` | 字段改名适配；补 `listen_addr` |
-| `src/inspect/tls/mod.rs` | 字段改名适配；补 `listen_addr` |
-| `src/serve/http_proxy/task/connect/task.rs` | 字段改名适配；补 `listen_addr` |
+| `src/inspect/ftp/upload_data.rs` | **主要修复点**。`intercept_pending` 里重新构造了一份局部 `data_channel_tuple`（L242），按名遮蔽了从 `object.rs` / `tls/mod.rs` 传入的 `self.data_channel_tuple` 字段；且其 `server_addr` 误填 `ctx.task_notes.client_addr`。改为 `local_addr: ctx.connect_notes.client_addr`，并补 `UploadAuditContext.listen_addr = ctx.task_notes.server_addr` |
+| `src/inspect/stream/object.rs` | 字段改名适配（`server_addr` → `local_addr`）。注意此处构造的 tuple 目前被 `upload_data.rs` 的遮蔽覆盖，实际不生效，仍需一并改正以避免将来解除遮蔽后带 bug |
+| `src/inspect/tls/mod.rs` | 同上 |
+| `src/serve/http_proxy/task/connect/task.rs` | 字段改名适配；补 `listen_addr = self.task_notes.server_addr()` |
 | `src/inspect/http/v1/forward/mod.rs` | 补 `set_listen_addr(ctx.task_notes.server_addr)`；字段改名适配 |
-| `src/inspect/http/v2/forward/mod.rs` | 同上（三处 bypass + 一处 h2） |
+| `src/inspect/http/v2/forward/mod.rs` | 同上（两处 adapter 构造点：`new_bypass_adapter` L366 与 `h2_adapter` L690，另有 4 个 `set_client_addr` 调用位） |
 | `src/serve/http_proxy/task/forward/task.rs` | 补 `set_listen_addr(self.task_notes.server_addr())`；字段改名适配 |
 | `src/inspect/http/v1/connect/mod.rs` | 补 `set_listen_addr`；**不设出向 tuple**（隧道未建立） |
 | `src/inspect/http/v1/upgrade/mod.rs` | 同上 |
 | `src/inspect/http/v2/connect/mod.rs` | 同上 |
 
-#### `src/serve/http_proxy/task/common.rs`
+#### 无需改 `src/serve/http_proxy/task/common.rs`
 
-`CommonTaskContext` 新增 `server_addr()` getter（转发 `cc_info.server_addr()`），
-供 `task/forward/task.rs` 与 `task/connect/task.rs` 取监听地址——
-这两处手里只有 `CommonTaskContext`，没有 `ServerTaskNotes`。
+已核实：`task/forward/task.rs:68` 与 `task/connect/task.rs:54` 各自持有
+`task_notes: ServerTaskNotes`，而 `ServerTaskNotes::server_addr()`
+（`g3proxy/src/serve/task.rs:107`）已返回监听地址。两处直接取
+`self.task_notes.server_addr()` 即可，不必给 `CommonTaskContext` 加 getter。
 
 ## 6. 测试
 
