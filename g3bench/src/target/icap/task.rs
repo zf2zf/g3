@@ -10,7 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use super::{BenchIcapArgs, BenchTaskContext, IcapHistogramRecorder, IcapRuntimeStats};
+use super::{
+    BenchIcapArgs, BenchTaskContext, IcapConnGuard, IcapHistogramRecorder, IcapRuntimeStats,
+};
 use crate::target::BenchError;
 
 pub(super) struct IcapTaskContext {
@@ -32,7 +34,7 @@ impl IcapTaskContext {
         })
     }
 
-    async fn connect(&self) -> anyhow::Result<TcpStream> {
+    async fn connect(&self) -> anyhow::Result<(TcpStream, IcapConnGuard)> {
         self.runtime_stats.add_conn_attempt();
         let target = format!(
             "{}:{}",
@@ -51,11 +53,12 @@ impl IcapTaskContext {
             .map_err(|_| anyhow!("connect timed out"))?
             .map_err(|e| anyhow!("connect failed: {e}"))?;
         self.runtime_stats.add_conn_success();
-        Ok(stream)
+        let guard = IcapConnGuard::new(Arc::clone(&self.runtime_stats));
+        Ok((stream, guard))
     }
 
     async fn run_one(&self) -> anyhow::Result<()> {
-        let stream = self.connect().await?;
+        let (stream, conn_guard) = self.connect().await?;
         let (read_half, mut write_half) = stream.into_split();
 
         let drain_response = self.args.drain_response;
@@ -177,6 +180,7 @@ impl IcapTaskContext {
             return Err(anyhow!("unexpected ICAP response: {first_line}"));
         }
 
+        drop(conn_guard);
         Ok(())
     }
 }

@@ -19,7 +19,7 @@ use g3_types::net::{
 };
 
 use crate::ProcArgs;
-use crate::module::http::HttpRuntimeStats;
+use crate::module::http::{HttpConnGuard, HttpRuntimeStats};
 use crate::module::openssl::{AppendOpensslArgs, OpensslTlsClientArgs};
 use crate::module::proxy_protocol::{AppendProxyProtocolArgs, ProxyProtocolArgs};
 use crate::module::socket::{AppendSocketArgs, SocketArgs};
@@ -34,14 +34,20 @@ pub(crate) type BoxHttpForwardConnection = (BoxHttpForwardReader, BoxHttpForward
 pub(crate) struct SavedHttpForwardConnection {
     pub(crate) reader: BufReader<LimitedReader<BoxHttpForwardReader>>,
     pub(crate) writer: LimitedWriter<BoxHttpForwardWriter>,
+    _guard: HttpConnGuard,
 }
 
 impl SavedHttpForwardConnection {
     pub(crate) fn new(
         reader: BufReader<LimitedReader<BoxHttpForwardReader>>,
         writer: LimitedWriter<BoxHttpForwardWriter>,
+        guard: HttpConnGuard,
     ) -> Self {
-        SavedHttpForwardConnection { reader, writer }
+        SavedHttpForwardConnection {
+            reader,
+            writer,
+            _guard: guard,
+        }
     }
 }
 

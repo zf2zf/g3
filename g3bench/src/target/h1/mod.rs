@@ -9,7 +9,7 @@ use std::sync::Arc;
 use clap::{ArgMatches, Command};
 
 use super::{BenchTarget, BenchTaskContext, ProcArgs};
-use crate::module::http::{HttpHistogram, HttpHistogramRecorder, HttpRuntimeStats};
+use crate::module::http::{HttpConnGuard, HttpHistogram, HttpHistogramRecorder, HttpRuntimeStats};
 
 mod opts;
 use opts::BenchHttpArgs;

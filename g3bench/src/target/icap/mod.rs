@@ -14,7 +14,7 @@ mod opts;
 use opts::BenchIcapArgs;
 
 mod stats;
-use stats::{IcapHistogram, IcapHistogramRecorder, IcapRuntimeStats};
+use stats::{IcapConnGuard, IcapHistogram, IcapHistogramRecorder, IcapRuntimeStats};
 
 mod task;
 use task::IcapTaskContext;

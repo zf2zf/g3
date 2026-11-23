@@ -12,13 +12,14 @@ use h3::client::SendRequest;
 use h3_quinn::OpenStreams;
 use tokio::sync::Mutex;
 
-use super::{BenchH3Args, HttpHistogramRecorder, HttpRuntimeStats, ProcArgs};
+use super::{BenchH3Args, HttpConnGuard, HttpHistogramRecorder, HttpRuntimeStats, ProcArgs};
 
 struct H3ConnectionUnlocked {
     args: Arc<BenchH3Args>,
     proc_args: Arc<ProcArgs>,
     index: usize,
     h3s: Option<SendRequest<OpenStreams, Bytes>>,
+    conn_guard: Option<HttpConnGuard>,
     runtime_stats: Arc<HttpRuntimeStats>,
     histogram_recorder: HttpHistogramRecorder,
     reuse_conn_count: u64,
@@ -45,6 +46,7 @@ impl H3ConnectionUnlocked {
             proc_args,
             index,
             h3s: None,
+            conn_guard: None,
             runtime_stats,
             histogram_recorder,
             reuse_conn_count: 0,
@@ -80,6 +82,7 @@ impl H3ConnectionUnlocked {
         self.runtime_stats.add_conn_success();
         let s = new_h3s.clone();
         self.h3s = Some(new_h3s);
+        self.conn_guard = Some(HttpConnGuard::new(self.runtime_stats.clone()));
         Ok(s)
     }
 }

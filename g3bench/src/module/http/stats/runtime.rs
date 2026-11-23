@@ -3,6 +3,7 @@
  * Copyright 2023-2025 ByteDance and/or its affiliates.
  */
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -54,8 +55,30 @@ pub(crate) struct HttpRuntimeStats {
 
     conn_close_error: AtomicU64,
     conn_close_timeout: AtomicU64,
+    conn_alive: AtomicI64,
+    conn_peak: AtomicU64,
 
     io: HttpIoStats,
+}
+
+/// Keeps `conn_alive` / `conn_peak` in sync: one guard per live connection,
+/// dropped when the connection is closed.
+pub(crate) struct HttpConnGuard {
+    stats: Arc<HttpRuntimeStats>,
+}
+
+impl HttpConnGuard {
+    pub(crate) fn new(stats: Arc<HttpRuntimeStats>) -> Self {
+        let alive = stats.conn_alive.fetch_add(1, Ordering::Relaxed) + 1;
+        stats.conn_peak.fetch_max(alive as u64, Ordering::Relaxed);
+        HttpConnGuard { stats }
+    }
+}
+
+impl Drop for HttpConnGuard {
+    fn drop(&mut self) {
+        self.stats.conn_alive.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl HttpRuntimeStats {
@@ -83,6 +106,8 @@ impl HttpRuntimeStats {
             proxy_ssl_session: Default::default(),
             conn_close_error: AtomicU64::new(0),
             conn_close_timeout: AtomicU64::new(0),
+            conn_alive: AtomicI64::new(0),
+            conn_peak: AtomicU64::new(0),
             io,
         }
     }
@@ -188,6 +213,21 @@ impl BenchRuntimeStats for HttpRuntimeStats {
             .with_tag(TAG_NAME_TARGET, self.target)
             .send();
 
+        client
+            .gauge(
+                "http.connection.alive",
+                self.conn_alive.load(Ordering::Relaxed),
+            )
+            .with_tag(TAG_NAME_TARGET, self.target)
+            .send();
+        client
+            .gauge(
+                "http.connection.peak",
+                self.conn_peak.load(Ordering::Relaxed),
+            )
+            .with_tag(TAG_NAME_TARGET, self.target)
+            .send();
+
         emit_count!(task_total, "task.total");
         emit_count!(task_passed, "task.passed");
         emit_count!(task_failed, "task.failed");
@@ -247,6 +287,10 @@ impl BenchRuntimeStats for HttpRuntimeStats {
             (total_success as f64 / total_attempt as f64) * 100.0
         );
         println!("Success rate:  {:.3}/s", total_success as f64 / total_secs);
+        println!(
+            "Peak alive:    {}",
+            self.conn_peak.load(Ordering::Relaxed)
+        );
         let close_error = self.conn_close_error.load(Ordering::Relaxed);
         if close_error > 0 {
             println!("Close error:   {close_error}");

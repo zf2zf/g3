@@ -11,13 +11,14 @@ use bytes::Bytes;
 use h2::client::SendRequest;
 use tokio::sync::Mutex;
 
-use super::{BenchH2Args, HttpHistogramRecorder, HttpRuntimeStats, ProcArgs};
+use super::{BenchH2Args, HttpConnGuard, HttpHistogramRecorder, HttpRuntimeStats, ProcArgs};
 
 struct H2ConnectionUnlocked {
     args: Arc<BenchH2Args>,
     proc_args: Arc<ProcArgs>,
     index: usize,
     h2s: Option<SendRequest<Bytes>>,
+    conn_guard: Option<HttpConnGuard>,
     runtime_stats: Arc<HttpRuntimeStats>,
     histogram_recorder: HttpHistogramRecorder,
     reuse_conn_count: u64,
@@ -44,6 +45,7 @@ impl H2ConnectionUnlocked {
             proc_args,
             index,
             h2s: None,
+            conn_guard: None,
             runtime_stats,
             histogram_recorder,
             reuse_conn_count: 0,
@@ -84,6 +86,7 @@ impl H2ConnectionUnlocked {
             .await
             .map_err(|e| anyhow!("P#{} failed to open new stream: {e:?}", self.index))?;
         self.h2s = Some(new_h2s);
+        self.conn_guard = Some(HttpConnGuard::new(self.runtime_stats.clone()));
         Ok(s)
     }
 }

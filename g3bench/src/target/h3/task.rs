@@ -13,8 +13,8 @@ use http::{Request, Version};
 use tokio::time::Instant;
 
 use super::{
-    BenchH3Args, BenchTaskContext, H3ConnectionPool, HttpHistogramRecorder, HttpRuntimeStats,
-    ProcArgs,
+    BenchH3Args, BenchTaskContext, H3ConnectionPool, HttpConnGuard, HttpHistogramRecorder,
+    HttpRuntimeStats, ProcArgs,
 };
 use crate::target::BenchError;
 
@@ -24,6 +24,7 @@ pub(super) struct H3TaskContext {
 
     pool: Option<Arc<H3ConnectionPool>>,
     h3s: Option<SendRequest<OpenStreams, Bytes>>,
+    conn_guard: Option<HttpConnGuard>,
 
     reuse_conn_count: u64,
     static_request: Request<()>,
@@ -56,6 +57,7 @@ impl H3TaskContext {
             proc_args: Arc::clone(proc_args),
             pool,
             h3s: None,
+            conn_guard: None,
             reuse_conn_count: 0,
             static_request,
             runtime_stats: Arc::clone(runtime_stats),
@@ -65,6 +67,7 @@ impl H3TaskContext {
 
     fn drop_connection(&mut self) {
         self.h3s = None;
+        self.conn_guard = None;
     }
 
     async fn fetch_stream(&mut self) -> anyhow::Result<SendRequest<OpenStreams, Bytes>> {
@@ -100,6 +103,7 @@ impl H3TaskContext {
             Err(_) => return Err(anyhow!("timeout to get new connection")),
         };
         self.runtime_stats.add_conn_success();
+        self.conn_guard = Some(HttpConnGuard::new(self.runtime_stats.clone()));
 
         let s = h3s.clone();
         self.h3s = Some(h3s);

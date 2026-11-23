@@ -13,8 +13,8 @@ use http::{Request, Version};
 use tokio::time::Instant;
 
 use super::{
-    BenchH2Args, BenchTaskContext, H2ConnectionPool, HttpHistogramRecorder, HttpRuntimeStats,
-    ProcArgs,
+    BenchH2Args, BenchTaskContext, H2ConnectionPool, HttpConnGuard, HttpHistogramRecorder,
+    HttpRuntimeStats, ProcArgs,
 };
 use crate::target::BenchError;
 
@@ -24,6 +24,7 @@ pub(super) struct H2TaskContext {
 
     pool: Option<Arc<H2ConnectionPool>>,
     h2s: Option<SendRequest<Bytes>>,
+    conn_guard: Option<HttpConnGuard>,
 
     reuse_conn_count: u64,
     static_headers: Request<()>,
@@ -56,6 +57,7 @@ impl H2TaskContext {
             proc_args: Arc::clone(proc_args),
             pool,
             h2s: None,
+            conn_guard: None,
             reuse_conn_count: 0,
             static_headers: static_request,
             runtime_stats: Arc::clone(runtime_stats),
@@ -65,6 +67,7 @@ impl H2TaskContext {
 
     fn drop_connection(&mut self) {
         self.h2s = None;
+        self.conn_guard = None;
     }
 
     async fn fetch_stream(&mut self) -> anyhow::Result<SendRequest<Bytes>> {
@@ -101,6 +104,7 @@ impl H2TaskContext {
             Err(_) => return Err(anyhow!("timeout to get new connection")),
         };
         self.runtime_stats.add_conn_success();
+        self.conn_guard = Some(HttpConnGuard::new(self.runtime_stats.clone()));
 
         let s = h2s
             .clone()

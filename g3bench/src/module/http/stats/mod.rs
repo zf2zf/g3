@@ -7,4 +7,4 @@ mod histogram;
 mod runtime;
 
 pub(crate) use histogram::{HttpHistogram, HttpHistogramRecorder};
-pub(crate) use runtime::HttpRuntimeStats;
+pub(crate) use runtime::{HttpConnGuard, HttpRuntimeStats};

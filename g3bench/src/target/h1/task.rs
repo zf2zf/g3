@@ -16,7 +16,10 @@ use g3_http::HttpBodyReader;
 use g3_http::client::HttpForwardRemoteResponse;
 use g3_io_ext::{LimitedReader, LimitedWriteExt, LimitedWriter};
 
-use super::{BenchHttpArgs, BenchTaskContext, HttpHistogramRecorder, HttpRuntimeStats, ProcArgs};
+use super::{
+    BenchHttpArgs, BenchTaskContext, HttpConnGuard, HttpHistogramRecorder, HttpRuntimeStats,
+    ProcArgs,
+};
 use crate::module::http::SavedHttpForwardConnection;
 use crate::target::BenchError;
 
@@ -88,6 +91,7 @@ impl HttpTaskContext {
             Err(_) => return Err(anyhow!("timeout to get new connection")),
         };
         self.runtime_stats.add_conn_success();
+        let guard = HttpConnGuard::new(self.runtime_stats.clone());
 
         let r = LimitedReader::local_limited(
             r,
@@ -101,7 +105,7 @@ impl HttpTaskContext {
             self.proc_args.tcp_sock_speed_limit.max_north,
             self.runtime_stats.clone(),
         );
-        Ok(SavedHttpForwardConnection::new(BufReader::new(r), w))
+        Ok(SavedHttpForwardConnection::new(BufReader::new(r), w, guard))
     }
 
     fn save_connection(&mut self, c: SavedHttpForwardConnection) {

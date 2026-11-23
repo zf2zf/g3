@@ -4,7 +4,7 @@
  */
 
 mod runtime;
-pub(crate) use runtime::IcapRuntimeStats;
+pub(crate) use runtime::{IcapConnGuard, IcapRuntimeStats};
 
 mod histogram;
 pub(crate) use histogram::{IcapHistogram, IcapHistogramRecorder};

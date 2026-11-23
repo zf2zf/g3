@@ -3,6 +3,7 @@
  * Copyright 2023-2025 ByteDance and/or its affiliates.
  */
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -20,10 +21,32 @@ pub(crate) struct IcapRuntimeStats {
     conn_attempt_total: AtomicU64,
     conn_success: AtomicU64,
     conn_success_total: AtomicU64,
+    conn_alive: AtomicI64,
+    conn_peak: AtomicU64,
     tcp_read: AtomicU64,
     tcp_write: AtomicU64,
     tcp_read_total: AtomicU64,
     tcp_write_total: AtomicU64,
+}
+
+/// Keeps `conn_alive` / `conn_peak` in sync: one guard per live ICAP
+/// connection, dropped when that connection is closed.
+pub(crate) struct IcapConnGuard {
+    stats: Arc<IcapRuntimeStats>,
+}
+
+impl IcapConnGuard {
+    pub(crate) fn new(stats: Arc<IcapRuntimeStats>) -> Self {
+        let alive = stats.conn_alive.fetch_add(1, Ordering::Relaxed) + 1;
+        stats.conn_peak.fetch_max(alive as u64, Ordering::Relaxed);
+        IcapConnGuard { stats }
+    }
+}
+
+impl Drop for IcapConnGuard {
+    fn drop(&mut self) {
+        self.stats.conn_alive.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl IcapRuntimeStats {
@@ -75,6 +98,18 @@ impl BenchRuntimeStats for IcapRuntimeStats {
 
         let task_alive = self.task_alive.load(Ordering::Relaxed);
         client.gauge("icap.task.alive", task_alive).send();
+        client
+            .gauge(
+                "icap.connection.alive",
+                self.conn_alive.load(Ordering::Relaxed),
+            )
+            .send();
+        client
+            .gauge(
+                "icap.connection.peak",
+                self.conn_peak.load(Ordering::Relaxed),
+            )
+            .send();
 
         emit_count!(task_total, "task.total");
         emit_count!(task_passed, "task.passed");
@@ -106,6 +141,10 @@ impl BenchRuntimeStats for IcapRuntimeStats {
             (total_success as f64 / total_attempt as f64) * 100.0
         );
         println!("Success rate:  {:.3}/s", total_success as f64 / total_secs);
+        println!(
+            "Peak alive:    {}",
+            self.conn_peak.load(Ordering::Relaxed)
+        );
 
         println!("# Traffic");
         let total_send =

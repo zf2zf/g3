@@ -18,7 +18,7 @@ use g3_types::net::HttpUpgradeToken;
 
 use super::{H1WebsocketArgs, WebsocketHistogramRecorder};
 use crate::ProcArgs;
-use crate::module::http::{HttpRuntimeStats, SavedHttpForwardConnection};
+use crate::module::http::{HttpConnGuard, HttpRuntimeStats, SavedHttpForwardConnection};
 use crate::target::websocket::{ClientFrameBuilder, FrameType, ServerFrameHeader};
 use crate::target::{BenchError, BenchTaskContext};
 
@@ -130,7 +130,8 @@ impl H1WebSocketTaskLoop {
         .map_err(|_| anyhow!("websocket upgrade timed out"))??;
 
         self.runtime_stats.add_conn_success();
-        Ok(SavedHttpForwardConnection::new(r, w))
+        let guard = HttpConnGuard::new(self.runtime_stats.clone());
+        Ok(SavedHttpForwardConnection::new(r, w, guard))
     }
 
     async fn read_frame_header<R>(&mut self, reader: &mut R) -> anyhow::Result<ServerFrameHeader>
