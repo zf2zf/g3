@@ -18,7 +18,7 @@ use std::sync::Arc;
 use bytes::{Buf, BytesMut};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use g3_dpi::{Protocol, ProtocolInspectError, ProtocolInspector};
+use g3_dpi::{Protocol, ProtocolInspectError, ProtocolInspectionConfig, ProtocolInspector};
 use g3_io_ext::{FlexBufReader, OnceBufReader};
 use g3_types::net::{TlsKeyLogBuffer, UpstreamAddr};
 
@@ -383,82 +383,141 @@ where
     ) -> ServerTaskResult<Protocol> {
         match source {
             InitialDataSource::Client => {
-                self.inspect_client_data(inspector, clt_r_buf, clt_r).await
+                inspect_client_data(
+                    self.ctx.protocol_inspection(),
+                    self.upstream.port(),
+                    inspector,
+                    clt_r_buf,
+                    clt_r,
+                )
+                .await
             }
             InitialDataSource::Server => {
-                self.inspect_server_data(inspector, ups_r_buf, ups_r).await
+                inspect_server_data(
+                    self.ctx.protocol_inspection(),
+                    self.upstream.port(),
+                    inspector,
+                    ups_r_buf,
+                    ups_r,
+                )
+                .await
             }
         }
     }
 
-    /// 循环读取客户端首段数据并喂给 DPI，直到能判定协议或缓冲区耗尽。
+}
+
+/// 循环读取客户端首段数据并喂给 DPI，直到能判定协议或缓冲区耗尽。
+///
+/// DPI 返回 `NeedMoreData` 时继续追加读取；若缓冲区已无有效样本字节
+/// （`remaining() == 0`），说明再也补不出判定依据，按 `Protocol::Unknown` 返回。
+/// 已读取的字节始终留在 `clt_r_buf` 中，供分派时回灌给下游读取器。
+async fn inspect_client_data<CR>(
+    config: &ProtocolInspectionConfig,
+    server_port: u16,
+    inspector: &mut ProtocolInspector,
+    clt_r_buf: &mut BytesMut,
+    clt_r: &mut CR,
+) -> Result<Protocol, ServerTaskError>
+where
+    CR: AsyncRead + Unpin,
+{
+    loop {
+        // 端口作为识别线索之一：同一字节序列在不同端口上的协议含义可能不同
+        match inspector.check_client_initial_data(config, server_port, clt_r_buf.chunk()) {
+            Ok(p) => return Ok(p),
+            Err(ProtocolInspectError::NeedMoreData(_)) => {
+                if clt_r_buf.remaining() == 0 {
+                    return Ok(Protocol::Unknown);
+                }
+                match clt_r.read_buf(clt_r_buf).await {
+                    // 对端在半包之前关闭：DPI 永远等不到定论所需的字节数。
+                    // 此时已采样的字节必须交回下游，否则小载荷（例如 200 字节以内的
+                    // FTP 上传数据）会被整段丢弃；按无法识别处理，由调用方回灌转发。
+                    Ok(0) => return Ok(Protocol::Unknown),
+                    Ok(_) => {}
+                    Err(e) => return Err(ServerTaskError::ClientTcpReadFailed(e)),
+                }
+            }
+        }
+    }
+}
+
+/// 源站侧的协议识别循环，语义与 [`inspect_client_data`] 对称，用于服务端先发数据的
+/// 协议（如 SMTP/FTP banner）。
+async fn inspect_server_data<UR>(
+    config: &ProtocolInspectionConfig,
+    server_port: u16,
+    inspector: &mut ProtocolInspector,
+    ups_r_buf: &mut BytesMut,
+    ups_r: &mut UR,
+) -> Result<Protocol, ServerTaskError>
+where
+    UR: AsyncRead + Unpin,
+{
+    loop {
+        match inspector.check_server_initial_data(config, server_port, ups_r_buf.chunk()) {
+            Ok(p) => return Ok(p),
+            Err(ProtocolInspectError::NeedMoreData(_)) => {
+                if ups_r_buf.remaining() == 0 {
+                    return Ok(Protocol::Unknown);
+                }
+                match ups_r.read_buf(ups_r_buf).await {
+                    // 源站在补齐识别数据前关闭：同客户端侧，已采样字节交回下游转发
+                    Ok(0) => return Ok(Protocol::Unknown),
+                    Ok(_) => {}
+                    Err(e) => return Err(ServerTaskError::UpstreamReadFailed(e)),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 不足 68 字节的载荷会一直挂在 DPI 的 BitTorrent 探测上（见
+    /// `lib/g3-dpi/src/protocol/bittorrent.rs`：不足 68 字节无条件 NeedMoreData）。
+    /// 客户端紧接着 FIN 时，这些已采样字节必须原样交回下游，不能整段丢弃。
     ///
-    /// DPI 返回 `NeedMoreData` 时继续追加读取；若缓冲区已无有效样本字节
-    /// （`remaining() == 0`），说明再也补不出判定依据，按 `Protocol::Unknown` 返回。
-    /// 已读取的字节始终留在 `clt_r_buf` 中，供分派时回灌给下游读取器。
-    async fn inspect_client_data<CR>(
-        &mut self,
-        inspector: &mut ProtocolInspector,
-        clt_r_buf: &mut BytesMut,
-        clt_r: &mut CR,
-    ) -> Result<Protocol, ServerTaskError>
-    where
-        CR: AsyncRead + Unpin,
-    {
-        loop {
-            // 端口作为识别线索之一：同一字节序列在不同端口上的协议含义可能不同
-            match inspector.check_client_initial_data(
-                self.ctx.protocol_inspection(),
-                self.upstream.port(),
-                clt_r_buf.chunk(),
-            ) {
-                Ok(p) => return Ok(p),
-                Err(ProtocolInspectError::NeedMoreData(_)) => {
-                    if clt_r_buf.remaining() == 0 {
-                        return Ok(Protocol::Unknown);
-                    }
-                    match clt_r.read_buf(clt_r_buf).await {
-                        // 对端在半包之前关闭：不是识别失败而是连接异常终止
-                        Ok(0) => return Err(ServerTaskError::ClosedByClient),
-                        Ok(_) => {}
-                        Err(e) => return Err(ServerTaskError::ClientTcpReadFailed(e)),
-                    }
-                }
-            }
-        }
+    /// 回归点：修复前 `Ok(0)` 返回 `Err(ServerTaskError::ClosedByClient)`，
+    /// 已采样字节随任务结束一起消失，FTP 服务器落地 0 字节。
+    #[tokio::test]
+    async fn client_eof_after_partial_sample_keeps_sampled_bytes() {
+        let payload = vec![b'a'; 50];
+        // 生产路径中 wait_initial_data 已把首段数据读进缓冲，这里直接预置
+        let mut src = tokio_test::io::Builder::new().read(b"").build();
+
+        let config = ProtocolInspectionConfig::default();
+        let mut inspector = ProtocolInspector::default();
+        let mut buf = BytesMut::from(&payload[..]);
+
+        let protocol = inspect_client_data(&config, 21, &mut inspector, &mut buf, &mut src)
+            .await
+            .expect("client EOF after partial sample must not be an error");
+
+        assert_eq!(protocol, Protocol::Unknown);
+        // 关键断言：已采样字节仍留在缓冲区，供 OnceBufReader 回灌
+        assert_eq!(&buf[..], &payload[..]);
     }
 
-    /// 源站侧的协议识别循环，语义与
-    /// [`StreamInspectObject::inspect_client_data`] 对称，用于服务端先发数据的协议
-    /// （如 SMTP/FTP banner）。
-    async fn inspect_server_data<UR>(
-        &mut self,
-        inspector: &mut ProtocolInspector,
-        ups_r_buf: &mut BytesMut,
-        ups_r: &mut UR,
-    ) -> Result<Protocol, ServerTaskError>
-    where
-        UR: AsyncRead + Unpin,
-    {
-        loop {
-            match inspector.check_server_initial_data(
-                self.ctx.protocol_inspection(),
-                self.upstream.port(),
-                ups_r_buf.chunk(),
-            ) {
-                Ok(p) => return Ok(p),
-                Err(ProtocolInspectError::NeedMoreData(_)) => {
-                    if ups_r_buf.remaining() == 0 {
-                        return Ok(Protocol::Unknown);
-                    }
-                    match ups_r.read_buf(ups_r_buf).await {
-                        // 源站在补齐识别数据前关闭连接
-                        Ok(0) => return Err(ServerTaskError::ClosedByUpstream),
-                        Ok(_) => {}
-                        Err(e) => return Err(ServerTaskError::UpstreamReadFailed(e)),
-                    }
-                }
-            }
-        }
+    /// 对称场景：源站先发少量 banner 后立即关闭。
+    #[tokio::test]
+    async fn server_eof_after_partial_sample_keeps_sampled_bytes() {
+        // 不带行尾的 "220 hello"：SMTP 探测需整行才能定论，会先挂起
+        let payload = b"220 hello".to_vec();
+        let mut src = tokio_test::io::Builder::new().read(b"").build();
+
+        let config = ProtocolInspectionConfig::default();
+        let mut inspector = ProtocolInspector::default();
+        let mut buf = BytesMut::from(&payload[..]);
+
+        let protocol = inspect_server_data(&config, 21, &mut inspector, &mut buf, &mut src)
+            .await
+            .expect("upstream EOF after partial sample must not be an error");
+
+        assert_eq!(protocol, Protocol::Unknown);
+        assert_eq!(&buf[..], &payload[..]);
     }
 }

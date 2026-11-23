@@ -273,7 +273,63 @@ Implications for g3:
 
 ---
 
-## 5. Diagnostic methodology (for next time)
+## 5. Bug: small plain-FTP uploads land as 0 bytes
+
+### Symptom
+
+Uploads of ≤200 bytes through an HTTP CONNECT tunnel to a **plain** FTP server
+complete with `226 Transfer complete`, but the file on the server is 0 bytes.
+FTPS (port 990 / AUTH TLS) is unaffected. Failing task logs:
+
+```
+reason: ClosedByClient, c_rd_bytes: 50, c_wr_bytes: 0, r_wr_bytes: 0, stage: Relaying
+```
+
+### Root cause
+
+`relay_control_channel` marks the FTPS domain unconditionally, so **plain** FTP
+data channels are also routed through `transit_with_inspection` (raw-stream DPI).
+DPI stays in `NeedMoreData` because of the BitTorrent probe, which requires 68
+bytes before it will even look at `data[0]`
+(`lib/g3-dpi/src/protocol/bittorrent.rs`). A client that writes a small payload
+and immediately sends FIN causes `inspect_client_data` to hit:
+
+```rust
+// before
+match clt_r.read_buf(clt_r_buf).await {
+    Ok(0) => return Err(ServerTaskError::ClosedByClient),   // sampled bytes dropped
+```
+
+The already-sampled bytes stayed in `clt_r_buf`, which was dropped with the
+error — nothing was relayed. FTPS bypasses this path
+(`inspect/tls/mod.rs` feeds `FtpUploadDataInterceptObject` directly).
+
+### Fix
+
+`g3proxy/src/inspect/stream/object.rs`: treat EOF during protocol inspection as
+"cannot identify" rather than a fatal close, in both directions. The sampled
+bytes remain in the buffer and are replayed through `OnceBufReader` by
+`transit_with_inspection`.
+
+```rust
+// after
+Ok(0) => return Ok(Protocol::Unknown),
+```
+
+### Verification
+
+Regression tests `inspect::stream::object::tests::{client,server}_eof_after_partial_sample_keeps_sampled_bytes`
+(fail before the fix, pass after). End-to-end through `curl --proxytunnel`:
+1/2/3/5/8/17/18/50/67/68/100/200/1000/65536-byte uploads plus `0x13`-prefixed
+and binary payloads all land with the exact byte count; ICAP `FtpUploadData`
+audit still fires with the correct `audited_bytes`.
+
+Not applicable to `serve/sni_proxy/`: an early client close there aborts an
+incomplete proxy request, so there is no data payload to preserve.
+
+---
+
+## 6. Diagnostic methodology (for next time)
 
 A practical recipe that worked here:
 
@@ -293,7 +349,7 @@ A practical recipe that worked here:
 
 ---
 
-## 6. Future optimization directions
+## 7. Future optimization directions
 
 Listed in priority order; each is small and self-contained.
 
@@ -362,7 +418,7 @@ ICAP branch.
 
 ---
 
-## 7. Verification checklist
+## 8. Verification checklist
 
 When changing any of the above, run:
 
@@ -381,7 +437,7 @@ cargo build --release -p g3proxy --bin g3proxy
 
 ---
 
-## 8. Commit message template
+## 9. Commit message template
 
 ```
 g3proxy: <one-line summary>
