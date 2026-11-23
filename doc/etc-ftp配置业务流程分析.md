@@ -345,6 +345,8 @@ X-Proxy-Dst-IP: 20.20.136.100                ← 入向五元组 · 代理监听
 X-Proxy-Dst-Port: 8080
 X-Proxy-Src-IP: 20.20.136.218                ← 出向五元组 · 代理出向本端
 X-Proxy-Src-Port: 44321
+X-Proxy-IP: 20.20.136.218                    ← 兼容旧审计侧，值同 X-Proxy-Src-IP
+X-Proxy-PORT: 44321
 X-Remote-IP: 10.20.79.186                    ← 出向五元组 · 远端
 X-Remote-Port: 21
 X-Proto-P: 6                                  ← ▲ 五元组 · TCP
@@ -890,7 +892,7 @@ enum TlsUpstreamType {
 |------|------|------|
 | FtpUploadAuditContext (五元组+keylog) | `g3proxy/src/serve/ftp_proxy/audit_bridge.rs` | `data_channel_tuple` + `keylog_buffer` 字段 |
 | ConnectionTuple 数据结构 | `lib/g3-icap-client/src/reqmod/mod.rs` | 五元组：proxy IP:Port + remote IP:Port + protocol |
-| add_connection_tuple() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-Proxy-Src-IP, X-Proxy-Src-Port, X-Remote-IP, X-Remote-Port, X-Proto-P（出向） |
+| add_connection_tuple() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-Proxy-Src-IP, X-Proxy-Src-Port, X-Remote-IP, X-Remote-Port, X-Proto-P（出向）；另冗余发 X-Proxy-IP, X-Proxy-PORT 兼容旧审计侧 |
 | add_proxy_dst_addr() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-Proxy-Dst-IP, X-Proxy-Dst-Port（入向监听端） |
 | TlsKeyLogBuffer | `lib/g3-types/src/net/tls/keylog.rs` | NSS 格式 KeyLog 缓冲，最大 100 条/连接 |
 | add_keylog_headers() 序列化 | `lib/g3-icap-client/src/serialize/header.rs` | → X-TLS-VERSION, X-TLS-CIPHER-SUITE, X-TLS-CLIENT-RANDOM, X-TLS-SERVER-RANDOM, 逐条密钥 |

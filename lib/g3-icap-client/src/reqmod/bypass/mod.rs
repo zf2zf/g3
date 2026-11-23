@@ -1948,6 +1948,9 @@ mod tests {
             // 出向五元组：proxy 出向本端 ↔ upstream
             "X-Proxy-Src-IP: 192.0.2.1\r\n",
             "X-Proxy-Src-Port: 40001\r\n",
+            // 兼容旧审计侧：旧头名冗余发送，值与 X-Proxy-Src-* 相同
+            "X-Proxy-IP: 192.0.2.1\r\n",
+            "X-Proxy-PORT: 40001\r\n",
             "X-Remote-IP: 198.51.100.9\r\n",
             "X-Remote-Port: 21\r\n",
             "X-Proto-P: 6\r\n",

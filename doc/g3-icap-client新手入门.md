@@ -137,6 +137,8 @@ X-Client-Username: alice␍␊
 X-Authenticated-User: TG9jYWw6Ly9hbGljZQ==␍␊                       ← base64("Local://alice")
 X-Proxy-Src-IP: 172.16.0.2␍␊                                    ← 出向五元组：proxy 出向本端 ↔ upstream
 X-Proxy-Src-Port: 40001␍␊
+X-Proxy-IP: 172.16.0.2␍␊                                        ← 兼容旧审计侧，值同 X-Proxy-Src-IP
+X-Proxy-PORT: 40001␍␊
 X-Remote-IP: 93.184.216.34␍␊
 X-Remote-Port: 443␍␊
 X-Proto-P: 6␍␊
@@ -184,6 +186,7 @@ Content-Length / chunked / 无限流无关。
 | `X-Client-Username` | 明文用户名 | `serialize/header.rs:59` | 认证用户名 |
 | `X-Authenticated-User` | base64(`Local://<user>`) | 同上 | 兼容 ICAP 生态（如 Squid）的认证头 |
 | `X-Proxy-Src-IP` / `X-Proxy-Src-Port` | IP / 数字 | `serialize/header.rs`（本机扩展） | 代理**出向本端**地址（建立上游连接时绑定的本地 socket）；与下面两条构成出向五元组 |
+| `X-Proxy-IP` / `X-Proxy-PORT` | IP / 数字 | 同上 | 兼容旧审计侧的旧头名，取值与 `X-Proxy-Src-IP` / `X-Proxy-Src-Port` 相同 |
 | `X-Remote-IP` / `X-Remote-Port` | IP / 数字 | 同上 | 上游目标服务器地址 |
 | `X-Proto-P` | `6`(TCP) / `17`(UDP) | 同上 | IANA 协议号，供审计服务关联五元组（repid audit） |
 | `X-TLS-VERSION` | 如 `TLSv1.3` | `serialize/header.rs`（本机扩展） | TLS 版本 |

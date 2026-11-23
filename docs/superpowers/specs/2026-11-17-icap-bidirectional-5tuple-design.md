@@ -93,8 +93,10 @@ Encapsulated: req-hdr=0, req-body=<offset>
 
 ### 兼容性
 
-按需求方确认：**直接改名，不双发旧头**。审计侧需同步把
-`X-Proxy-IP` / `X-Proxy-PORT` / `X-Remote-PORT` 改为新名。
+实现阶段需求方补充：为了兼容只认旧头名的历史审计侧程序，`X-Proxy-IP` /
+`X-Proxy-PORT` **冗余保留**，与 `X-Proxy-Src-IP` / `X-Proxy-Src-Port` 同值同发，
+待旧审计侧全部升级后再移除。`X-Remote-PORT` 不做兼容，统一改为 `X-Remote-Port`
+（大小写修正，审计侧需同步）。
 
 **例外：CONNECT / Upgrade 路径没有出向头。** CONNECT 送检发生在隧道建立之前，
 此时出向 socket 尚不存在（`inspect/http/v1/connect`、`v1/upgrade`、`v2/connect`

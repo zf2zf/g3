@@ -94,6 +94,8 @@ X-Authenticated-User: TG9jYWw6Ly9hbGljZQ==
 # 出向五元组：proxy 出向本端 ↔ upstream
 X-Proxy-Src-IP: 192.0.2.1
 X-Proxy-Src-Port: 40001
+X-Proxy-IP: 192.0.2.1
+X-Proxy-PORT: 40001
 X-Remote-IP: 198.51.100.9
 X-Remote-Port: 21
 X-Proto-P: 6
@@ -127,6 +129,8 @@ Encapsulated: req-hdr=0, req-body=<offset>
   **出向五元组**，代理出向本端地址与上游服务器地址、协议号（TCP=6），供审计侧关联 repid。
   CONNECT / Upgrade 上报发生在隧道建立之前，此时出向 socket 尚不存在，因此不发这两组
   出向头，审计侧必须能接受它们缺失。
+- `X-Proxy-IP` / `X-Proxy-PORT`：**兼容保留**的旧头名，取值与
+  `X-Proxy-Src-IP` / `X-Proxy-Src-Port` 相同，专供只认旧名的历史审计侧程序。
 - `X-TLS-*`：TLS 会话的版本、加密套件、两个握手随机数（通用四条）与本次握手的密钥
   （TLS 1.2 的 `X-TLS-MASTER-SECRET`，TLS 1.3 的四条流量密钥加 `X-TLS-EXPORTER-SECRET`），
   审计服务用它解密对应会话。

@@ -7,7 +7,8 @@
 //!
 //! 每个 `add_*` 函数向头部缓冲区追加一组 "Name: value\r\n" 形式的 ICAP 头：
 //! - `add_connection_tuple`：X-Proxy-Src-IP/Port、X-Remote-IP/Port、X-Proto-P 出向五元组，
-//!   供审计侧还原连接归属（repid 审计场景）；
+//!   供审计侧还原连接归属（repid 审计场景）；同时冗余发送旧头名 X-Proxy-IP / X-Proxy-PORT
+//!   以兼容只认旧名的历史审计侧；
 //! - `add_proxy_dst_addr`：X-Proxy-Dst-IP/Port 入向五元组的代理监听端；
 //! - `add_keylog_headers`：X-TLS-VERSION / X-TLS-CIPHER-SUITE / X-TLS-CLIENT-RANDOM /
 //!   X-TLS-SERVER-RANDOM 以及各密钥日志对应的 X-TLS-* 头，值中的 ASCII 控制字符会被替换为空格，
@@ -45,6 +46,9 @@ pub(crate) fn add_proxy_dst_addr(buf: &mut Vec<u8>, addr: SocketAddr) {
 pub fn add_connection_tuple(buf: &mut Vec<u8>, tuple: &ConnectionTuple) {
     let _ = write!(buf, "X-Proxy-Src-IP: {}\r\n", tuple.local_addr.ip());
     let _ = write!(buf, "X-Proxy-Src-Port: {}\r\n", tuple.local_addr.port());
+    // 兼容旧审计侧：老程序只认 X-Proxy-IP / X-Proxy-PORT，值与 X-Proxy-Src-* 相同
+    let _ = write!(buf, "X-Proxy-IP: {}\r\n", tuple.local_addr.ip());
+    let _ = write!(buf, "X-Proxy-PORT: {}\r\n", tuple.local_addr.port());
     let _ = write!(buf, "X-Remote-IP: {}\r\n", tuple.remote_addr.ip());
     let _ = write!(buf, "X-Remote-Port: {}\r\n", tuple.remote_addr.port());
     let _ = write!(buf, "X-Proto-P: {}\r\n", tuple.protocol as u8);
@@ -178,9 +182,10 @@ mod tests {
         assert!(s.contains("X-Remote-IP: 93.184.216.34\r\n"), "{s}");
         assert!(s.contains("X-Remote-Port: 443\r\n"), "{s}");
         assert!(s.contains("X-Proto-P: 6\r\n"), "{s}");
-        // 旧头名必须彻底消失
-        assert!(!s.contains("X-Proxy-IP:"), "旧头名残留: {s}");
-        assert!(!s.contains("X-Proxy-PORT:"), "旧头名残留: {s}");
+        // 兼容旧审计侧：旧头名仍要发，值与 X-Proxy-Src-* 一致
+        assert!(s.contains("X-Proxy-IP: 192.0.2.1\r\n"), "{s}");
+        assert!(s.contains("X-Proxy-PORT: 40001\r\n"), "{s}");
+        // X-Remote-PORT 全大写版不再发送，统一为 X-Remote-Port
         assert!(!s.contains("X-Remote-PORT:"), "旧头名残留: {s}");
     }
 }
