@@ -123,12 +123,20 @@ if [ "$VENDOR_LIBS" = 1 ]; then
     mkdir -p "$LIBS_DIR"
     for bin in "$BUNDLE"/target/release/g3bench "$BUNDLE"/target/release/g3proxy; do
         [ -f "$bin" ] || continue
-        ldd "$bin" 2>/dev/null | awk '/=> \//{print $3}' | grep -vE \
-            'ld-linux|libc\.so|libm\.so|libgcc_s|libpthread|librt|libdl' | sort -u |
+        # 用 { ...; } || true 包住整条管道：g3proxy 只依赖 glibc，过滤后
+        # grep 无匹配会返回 1，在 set -euo pipefail 下会直接终止脚本（且
+        # trap 删掉暂存目录，表现为"什么都没打包"）。这里必须容忍"没有需要
+        # 额外打包的库"。
+        libs=$(ldd "$bin" 2>/dev/null | awk '/=> \//{print $3}' | \
+               grep -vE 'ld-linux|libc\.so|libm\.so|libgcc_s|libpthread|librt|libdl' | \
+               sort -u) || true
+        [ -n "$libs" ] || continue
         while read -r lib; do
+            [ -n "$lib" ] || continue
             [ -f "$lib" ] || continue
+            # 只打包"目标机常见缺失"的运行库；glibc 相关已在上面排除。
             cp -nL "$lib" "$LIBS_DIR/" 2>/dev/null || true
-        done
+        done <<< "$libs"
     done
     if [ -n "$(ls -A "$LIBS_DIR" 2>/dev/null)" ]; then
         echo "==> 已自带共享库：$(ls "$LIBS_DIR" | tr '\n' ' ')"
@@ -205,8 +213,20 @@ PYEOF
             echo "  [ok]   target/release/$bin"
             if have ldd; then
                 local miss
-                miss=$(ldd "$HERE/target/release/$bin" 2>/dev/null | awk '/not found/{print $1}')
-                [ -z "$miss" ] || { echo "        缺共享库：$miss（可重打包时加 --vendor-libs）"; rc=1; }
+                # 与实际运行一致的搜索路径：若打了 libs/，run.sh 会把它放进
+                # LD_LIBRARY_PATH，这里也要带上，否则会误报"缺库"。
+                miss=$(LD_LIBRARY_PATH="$HERE/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                       ldd "$HERE/target/release/$bin" 2>/dev/null | awk '/not found/{print $1}')
+                if [ -n "$miss" ]; then
+                    echo "        缺共享库：$miss"
+                    if [ -d "$HERE/libs" ]; then
+                        echo "        libs/ 里没有这些库；请在打包机上重打包并加 --vendor-libs"
+                    else
+                        echo "        本包未自带库；请在打包机上用 --vendor-libs 重打包，"
+                        echo "        或在目标机安装对应运行库（g3bench 需要 libssl/libcrypto/libz）"
+                    fi
+                    rc=1
+                fi
             fi
         else
             echo "  [缺失] target/release/$bin"; rc=1
@@ -276,19 +296,31 @@ sudo apt-get install -y nginx python3 iproute2 util-linux   # Debian/Ubuntu
 `python3` 需要 **>= 3.8**。脚本只使用标准库，无需 pip 安装任何东西。
 
 二进制是**动态链接**的：`g3proxy` 只需 glibc；`g3bench` 额外需要
-`libssl.so.3` / `libcrypto.so.3` / `libz.so.1`。`./run.sh check` 会检查它们。
-如果目标机缺少 OpenSSL，可以在打包机上用：
+`libssl.so.3` / `libcrypto.so.3` / `libz.so.1`。
 
-```bash
-scripts/test/package_perf_bundle.sh --vendor-libs
-```
+目标机缺这些库时，`./run.sh check` 会报「缺共享库」。两种处理：
 
-把库里一并带进 `libs/`，`run.sh` 会自动设置 `LD_LIBRARY_PATH`。
+1. **目标机装库**（推荐，ABI 最干净）：Debian/Ubuntu
+   `apt-get install -y libssl3 zlib1g`（老发行版是 `libssl1.1`）。
+2. **打包时自带库**：在打包机上
 
-> 跨发行版/跨 glibc 版本仍可能不兼容。要绝对可移植，请在打包结束时用
-> `--target=x86_64-unknown-linux-musl --no-default-features
-> --features vendored-openssl,vendored-c-ares` 做**静态 musl 构建**，
-> 然后把这个包指向 `target/*/release/g3bench`。
+   ```bash
+   scripts/test/package_perf_bundle.sh --vendor-libs
+   ```
+
+   会把 `ldd` 解析到的非 glibc 库拷进 `libs/`，`run.sh` 自动用
+   `LD_LIBRARY_PATH` 加载它们。**注意**：这些库来自打包机，如果目标机是
+   不同发行版（尤其 glibc 更老），拷过去的 libssl 可能链接失败——这种情况下
+   还是用第 1 种。
+
+> 要彻底免依赖，请做**静态 musl 构建**，然后把这个包指向它：
+>
+> ```bash
+> cargo build --release --target=x86_64-unknown-linux-musl \
+>   --no-default-features --features vendored-openssl,vendored-c-ares
+> ```
+>
+> 产出的二进制不依赖任何系统共享库，拷到任何 x86-64 Linux 都能跑。
 
 ## 命令一览
 
