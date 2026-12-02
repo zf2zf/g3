@@ -36,6 +36,7 @@ from g3bench_harness import (  # noqa: E402
     NGINX_CONF,
     BenchResult,
     aggregate_results,
+    cleanup_processes,
     count_time_wait,
     cpu_sets_for_roles,
     cpu_topology,
@@ -500,14 +501,9 @@ def main():
                 log(logf.read_text(errors="replace")[-2000:])
         return 2
     finally:
-        for name, proc in procs.items():
-            if proc.poll() is None:
-                proc.terminate()
-        for name, proc in procs.items():
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        # 按进程组回收：nginx / g3proxy 都在独立会话里启动，master 若被
+        # SIGKILL，worker 不会被连带杀死，会残留成占内存的孤儿。
+        cleanup_processes(procs)
         if args.keep_temp:
             log(f"\n已保留临时目录：{tmp}")
         else:

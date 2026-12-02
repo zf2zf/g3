@@ -11,6 +11,7 @@ import argparse
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -75,6 +76,100 @@ def find_binary(explicit, name):
     if found:
         return found
     sys.exit(f"错误：未找到 {name}；请先执行 `cargo build --release`")
+
+
+def terminate_process_group(proc, timeout=5.0):
+    """按进程组终止一个以 `start_new_session=True` 启动的子进程。
+
+    只对主进程发信号是不够的。若主进程被 SIGKILL（例如 nginx master），
+    它的子进程（nginx worker）不会被连带终止，会被 init 收养并继续占着
+    内存与监听端口 —— 这正是"僵尸 worker"的来源。
+
+    `start_new_session=True` 让主进程同时成为会话首进程和进程组组长，组 id
+    等于它自己的 pid，同组的 worker 也都在这个组里。因此对**整个进程组**发
+    SIGTERM（而不是只发给主进程）才能让组内所有进程一起退出；即使主进程已经
+    先死，只要还有存活成员，这个组就仍然存在，信号依然能送达。
+
+    全程使用 SIGTERM / SIGKILL，不发 `kill -9` 以外的自定义信号，保证 nginx
+    走它自己的退出流程；只有组在 timeout 内没有清空时才升级到 SIGKILL。
+    """
+    pgid = proc.pid  # start_new_session=True 时它既是会话首进程也是组首进程
+
+    def group_alive():
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def send(sig):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def wait_group_gone():
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not group_alive():
+                return True
+            time.sleep(0.1)
+        return not group_alive()
+
+    if group_alive():
+        send(signal.SIGTERM)
+        if not wait_group_gone():
+            send(signal.SIGKILL)
+            wait_group_gone()
+
+    # 回收直接子进程，避免僵尸进程留在进程表里。
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def cleanup_processes(procs, timeout=5.0):
+    """终止本脚本启动的一组服务进程（nginx / g3proxy），连同它们的进程组。
+
+    `procs` 是 {名字: Popen}；每个 Popen 都必须用 `start_new_session=True`
+    启动，否则无法按组回收其子进程。
+    """
+    for proc in procs.values():
+        terminate_process_group(proc, timeout=timeout)
+
+
+def orphaned_servers(names=("nginx", "g3proxy")):
+    """找出"主进程已死、子进程还在"的残留服务进程。
+
+    返回 [(pid, comm, pgid), ...]。判据：进程名在 `names` 里，且它所在进程组
+    的组长（pgid 对应的那个进程）已经不存在。正常的 nginx worker 属于 master
+    所在的进程组，组长就是 master；master 一旦被 SIGKILL，组长消失，这些
+    worker 就成了无人回收的孤儿。
+
+    以 `/proc/<pid>/stat` 为准（comm 可能含空格和括号，取最后一个 ')' 之后
+    的字段）：state、ppid、pgrp 依次是第 1、2、3 个。
+    """
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (entry / "comm").read_text().strip() not in names:
+                continue
+            stat = (entry / "stat").read_text()
+            rest = stat[stat.rfind(")") + 2:].split()
+            pgrp = int(rest[2])
+        except (OSError, ValueError, IndexError):
+            continue
+        pid = int(entry.name)
+        if pgrp == pid:
+            continue  # 自己是组长（master），不是孤儿
+        if not Path(f"/proc/{pgrp}").exists():
+            found.append((pid, (entry / "comm").read_text().strip(), pgrp))
+    return found
 
 
 def free_port():
@@ -334,6 +429,17 @@ def mem_info_mb():
         return None, None
 
 
+def swap_info_mb():
+    """返回 (swap 总量 MB, swap 可用 MB)，取不到时为 (None, None)。"""
+    try:
+        text = Path("/proc/meminfo").read_text()
+        total = int(re.search(r"SwapTotal:\s+(\d+) kB", text).group(1)) // 1024
+        free = int(re.search(r"SwapFree:\s+(\d+) kB", text).group(1)) // 1024
+        return total, free
+    except Exception:
+        return None, None
+
+
 def loopback_alias_works():
     """能不能绑定非 127.0.0.1 的回环地址？
 
@@ -406,6 +512,7 @@ def machine_report():
     """一次测试所依赖的全部环境信息。"""
     logical, physical = cpu_topology()
     total_mb, avail_mb = mem_info_mb()
+    swap_total_mb, swap_free_mb = swap_info_mb()
     try:
         import resource
         ulimit_n = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
@@ -428,6 +535,8 @@ def machine_report():
         "physical_cores": physical,
         "mem_total_mb": total_mb,
         "mem_avail_mb": avail_mb,
+        "swap_total_mb": swap_total_mb,
+        "swap_free_mb": swap_free_mb,
         "ulimit_n": ulimit_n,
         "ports_per_source_ip": (span[1] - span[0] + 1) if span else None,
         "loopback_alias_ok": loopback_alias_works(),

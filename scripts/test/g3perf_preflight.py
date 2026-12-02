@@ -25,6 +25,7 @@ from g3bench_harness import (  # noqa: E402
     log,
     machine_report,
     normalize_sysctl_value,
+    orphaned_servers,
     render_sysctl_conf,
 )
 
@@ -46,6 +47,7 @@ def main():
         + ("   （已开启 SMT：同级线程共享一个物理核）" if r["logical_cpus"] != r["physical_cores"]
            else ""))
     log(f"  内存：共 {r['mem_total_mb']} MiB，可用 {r['mem_avail_mb']} MiB")
+    log(f"  swap：共 {r['swap_total_mb']} MiB，可用 {r['swap_free_mb']} MiB")
     log(f"  ulimit -n：{r['ulimit_n']}")
     log(f"  每个源 IP 的临时端口数：{r['ports_per_source_ip']}")
     log(f"  可绑定回环别名（127.0.0.x）：{r['loopback_alias_ok']}")
@@ -64,6 +66,35 @@ def main():
         problems.append("无法绑定 127.0.0.x；多源 IP 扫描将无法工作。"
                         "Linux 通常会把整个 127/8 路由到 lo，无需 `ip addr add` —— "
                         "请检查是否有防火墙或受限的 lo")
+
+    # 残留服务进程：主进程已死但 worker 还在，会持续占用内存与监听端口。
+    # 这是本项目压测里最常见的"上次没清理干净"问题。
+    orphans = orphaned_servers()
+    if orphans:
+        by_pg = {}
+        for pid, comm, pgid in orphans:
+            by_pg.setdefault((comm, pgid), []).append(pid)
+        detail = "，".join(f"{comm}({pgid})×{len(pids)}"
+                          for (comm, pgid), pids in by_pg.items())
+        problems.append(f"发现 {len(orphans)} 个孤儿 server 进程（主进程已退出、"
+                        f"worker 仍在运行）：{detail}。它们会占着内存和端口，"
+                        "请先 `pkill -x nginx` / `pkill -x g3proxy` 清掉再压测")
+
+    # 可用内存 / swap：压测开始余量不足时几乎必然 OOM。g3proxy 约 25–70 KB/连接，
+    # 客户端+代理+源站三方合计更高；swap 见底时连"缓冲一下"的余地都没有。
+    if r["mem_avail_mb"] is not None and r["mem_total_mb"]:
+        avail = r["mem_avail_mb"]
+        if avail < 0.25 * r["mem_total_mb"]:
+            problems.append(f"可用内存只有 {avail} MiB（< 总量的 25%）。"
+                            "压测会与驻留的开发工具/浏览器抢内存，极易 OOM；"
+                            "请先关闭它们")
+        elif avail < 512:
+            problems.append(f"可用内存只有 {avail} MiB，不足以跑到较高并发")
+    if r["swap_free_mb"] is not None and r["swap_total_mb"]:
+        if r["swap_free_mb"] < 0.1 * r["swap_total_mb"]:
+            problems.append(f"swap 仅剩 {r['swap_free_mb']} MiB（几乎用满）；"
+                            "压测一开始就会因缺页触发 OOM。"
+                            "多半是残留进程或开发工具占用，请先回收")
 
     log("== 内核参数 ==")
     log(f"  {ljust_w('参数', 34)} {ljust_w('当前值', 24)} {'建议值'}")

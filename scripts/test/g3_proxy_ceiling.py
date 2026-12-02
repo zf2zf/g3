@@ -46,6 +46,7 @@ from g3bench_harness import (  # noqa: E402
     NGINX_CONF,
     BenchResult,
     aggregate_results,
+    cleanup_processes,
     count_time_wait,
     cpu_sets_for_roles,
     cpu_topology,
@@ -651,14 +652,10 @@ def main():
                 log(lf.read_text(errors="replace")[-2000:])
         return 2
     finally:
-        for p in procs.values():
-            if p.poll() is None:
-                p.terminate()
-        for p in procs.values():
-            try:
-                p.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                p.kill()
+        # 按进程组回收，而不只是给 master 发信号：nginx 用 start_new_session
+        # 启在独立会话里，master 若被 SIGKILL，worker 不会被连带杀死，会变成
+        # 占着内存和监听端口的孤儿。cleanup_processes 对整个组发 SIGTERM。
+        cleanup_processes(procs)
         if args.keep_temp:
             log(f"\n已保留临时目录：{tmp}")
         else:
