@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -83,15 +84,23 @@ def valid_run(agg, proxy_is_alive):
 
     大部分请求都失败的运行，测到的是失败本身，而不是被测指标：一次全部失败
     的运行会得到 0 ms 的平均延迟，这绝不能满足「延迟 < 10 ms」。
+
+    注意 Success ratio 统计的是**连接建立**；大文件传输在连接成功、传输失败
+    时它仍是 100%，而 Complete requests 为 0、Total 耗时为 0。因此这里以
+    **完成请求比例**为准。
     """
     if not proxy_is_alive:
         return False
-    return agg["success_ratio_pct"] >= MIN_SUCCESS_RATIO_PCT
+    return (agg["success_ratio_pct"] >= MIN_SUCCESS_RATIO_PCT
+            and agg["completed_ratio_pct"] >= MIN_SUCCESS_RATIO_PCT)
 
 
 def invalid_reason(agg, proxy_is_alive):
     if not proxy_is_alive:
         return "g3proxy 未在运行"
+    if agg["completed_ratio_pct"] < MIN_SUCCESS_RATIO_PCT:
+        return (f"只有 {agg['completed_ratio_pct']:.2f}% 的请求完成"
+                f"（要求 >= {MIN_SUCCESS_RATIO_PCT}%）")
     return (f"只有 {agg['success_ratio_pct']:.2f}% 的请求成功 "
             f"（要求 >= {MIN_SUCCESS_RATIO_PCT}%）")
 
@@ -185,7 +194,7 @@ escaper:
 """
 
 def run_bench(g3bench, proxy_port, origin_port, path, concurrency, seconds, extra=(),
-              clients=1, pin_cpus=None):
+              clients=1, pin_cpus=None, proxy_url=None, url_base=None):
     """跑一个 g3bench 档位，返回汇总后的指标。
 
     有请求失败时 g3bench 会以非零码退出（g3bench/src/target/stats.rs 里的
@@ -198,22 +207,28 @@ def run_bench(g3bench, proxy_port, origin_port, path, concurrency, seconds, extr
     各自的源 IP。这很重要：每个连接都需要唯一的临时端口，而单个源 IP 只有
     ip_local_port_range 那么多；已关闭的连接还会把端口留在 TIME_WAIT 里
     60 秒，所以爬坡会把自己的后续档位饿死。
+
+    proxy_url / url_base 用于三机分离：直接访问远端代理和源站，而不是本机
+    起的 127.0.0.1。三机模式下不使用 -B（回环源 IP 在别的主机上无意义）。
     """
     parts = split_int(concurrency, clients)
     procs = []
+    remote = proxy_url is not None
     for i, c in enumerate(parts):
         if c <= 0:
             continue
         cmd = [
             g3bench, "h1",
-            "-x", f"http://127.0.0.1:{proxy_port}",
-            f"http://127.0.0.1:{origin_port}/{path}",
+            "-x", proxy_url if remote else f"http://127.0.0.1:{proxy_port}",
+            f"{url_base.rstrip('/')}/{path}" if remote
+            else f"http://127.0.0.1:{origin_port}/{path}",
             "-c", str(c),
             "-t", f"{seconds}s",
             "--no-progress-bar",
             "--ok-status", "200",
         ]
-        if clients > 1:
+        # 三机模式下每台客户端用自己的网卡，-B 绑回环源 IP 没有意义。
+        if clients > 1 and not remote:
             cmd += ["-B", source_ip(i)]
         cmd += list(extra)
         if pin_cpus:
@@ -240,7 +255,8 @@ def run_bench(g3bench, proxy_port, origin_port, path, concurrency, seconds, extr
 
 
 def measure_max_concurrency(g3bench, proxy_port, origin_port, start, cap, seconds,
-                             clients=1, proxy_proc=None, pin_cpus=None):
+                             clients=1, proxy_proc=None, pin_cpus=None,
+                             proxy_url=None, url_base=None):
     """并发逐级往上抬，直到代理撑不住，然后二分收窄。
 
     峰值存活连接数达到请求的并发数、且至少 99% 的请求成功，该档位才算撑住。
@@ -248,7 +264,8 @@ def measure_max_concurrency(g3bench, proxy_port, origin_port, start, cap, second
 
     def probe(n):
         agg = run_bench(g3bench, proxy_port, origin_port, "small.bin", n, seconds,
-                        clients=clients, pin_cpus=pin_cpus)
+                        clients=clients, pin_cpus=pin_cpus,
+                        proxy_url=proxy_url, url_base=url_base)
         peak = agg["peak_sum"]
         ratio = agg["success_ratio_pct"]
         ok = peak >= n and ratio >= MIN_SUCCESS_RATIO_PCT
@@ -322,6 +339,105 @@ def print_table(rows):
         log(fmt([r[k] for k in keys]))
 
 
+def run_remote(args):
+    """三机分离验收：本机只做客户端，代理与源站在其它机器上。
+
+    只做连通性自检和五项指标测量；不启动本地服务、不做 OOM/进程清理
+    （这些属于代理机）。并发爬坡超过单个源 IP 的端口上限时，请用
+    `g3bench --local-address` 不能解决的场景改为驱动多台压测机。
+    """
+    g3bench = find_binary(args.g3bench, "g3bench")
+    env_warnings()
+    log(f"三机模式：代理 {args.proxy}   源站 {args.url}\n")
+
+    rows = []
+    try:
+        # 连通性自检：代理端口能否连上。
+        from urllib.parse import urlparse
+        pu = urlparse(args.proxy if "://" in args.proxy else "http://" + args.proxy)
+        if not pu.hostname or not pu.port:
+            raise RuntimeError(f"无法解析 --proxy：{args.proxy!r}")
+        if not wait_port_remote(pu.hostname, pu.port):
+            raise RuntimeError(f"无法连接代理 {pu.hostname}:{pu.port}")
+        log("代理可达\n")
+
+        log("[1/5] 最大并发连接数（逐级爬坡）")
+        conc = measure_max_concurrency(
+            g3bench, 0, 0, args.conn_start, args.conn_max, 10,
+            clients=max(1, args.clients), pin_cpus=None,
+            proxy_url=args.proxy, url_base=args.url)
+        note = (f"撑住 {conc['best']}，在 {conc['dropped_at']} 掉档"
+                f"（峰值 {conc['dropped_peak']:.0f}）") if conc["dropped_at"] \
+            else f"在 {conc['best']} 处到达 --conn-max，未找到上限"
+        check(rows, "最大并发连接数", conc["best"],
+              THRESHOLDS["max_conn"], "", ">=", note)
+
+        def bench(path, conc_n, secs, extra=()):
+            return run_bench(g3bench, 0, 0, path, conc_n, secs, extra,
+                             clients=max(1, args.clients),
+                             proxy_url=args.proxy, url_base=args.url)
+
+        log("[2/5] 每秒新建连接数")
+        agg = bench("small.bin", 100, 10, ("--no-keepalive",))
+        check_measured(rows, "每秒新建连接数", agg["success_rate"],
+                       THRESHOLDS["new_conn_per_sec"], "/s", ">=", "c=100，禁用 keepalive",
+                       valid=valid_run(agg, True),
+                       invalid_note=invalid_reason(agg, True))
+
+        log("[3/5] 文件传输速度（8 MiB 负载）")
+        agg = bench("large.bin", 16, 10)
+        check_measured(rows, "文件传输速度", agg["recv_rate"] * 8 / 1e6,
+                       THRESHOLDS["speed_mbps"], " Mbps", ">=",
+                       f"c=16，{LARGE_FILE_SIZE // (1024 * 1024)} MiB 负载",
+                       valid=valid_run(agg, True), invalid_note=invalid_reason(agg, True))
+
+        log("[4/5] 传输延迟（完整请求周期）")
+        agg = bench("small.bin", 20, 10)
+        total = agg["total"]
+        if total:
+            log(f"    pct90 {total['pct90']:.3f}ms，max {total['max']:.3f}ms")
+        check_measured(rows, "传输延迟（均值）", total["mean"] if total else 0.0,
+                       THRESHOLDS["transfer_latency_ms"], " ms", "<",
+                       f"c=20，pct90 {total['pct90']:.3f}ms" if total else "无耗时数据",
+                       valid=valid_run(agg, True) and total is not None,
+                       invalid_note=invalid_reason(agg, True))
+
+        log("[5/5] 协议延迟（RecvHdr / 首字节）")
+        recv = agg["recvhdr"]
+        if recv:
+            log(f"    pct90 {recv['pct90']:.3f}ms，max {recv['max']:.3f}ms")
+        check_measured(rows, "协议延迟（均值）", recv["mean"] if recv else 0.0,
+                       THRESHOLDS["protocol_latency_ms"], " ms", "<",
+                       f"c=20，pct90 {recv['pct90']:.3f}ms" if recv else "无耗时数据",
+                       valid=valid_run(agg, True) and recv is not None,
+                       invalid_note=invalid_reason(agg, True))
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        log(f"\n错误：{e}")
+        return 2
+
+    print_table(rows)
+    passed = sum(1 for r in rows if r["result"] == "通过")
+    log("")
+    if passed == len(rows):
+        log(f"结果：通过（{passed}/{len(rows)} 项达标）")
+        return 0
+    log(f"结果：失败（{passed}/{len(rows)} 项达标）")
+    return 1
+
+
+def wait_port_remote(host, port, timeout=10.0):
+    """连一个远端 host:port，确认可达。"""
+    import socket
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(1.0)
+            if s.connect_ex((host, port)) == 0:
+                return True
+        time.sleep(0.2)
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--g3bench", help="g3bench 可执行文件路径")
@@ -337,9 +453,17 @@ def main():
                          "临时端口（默认：1）")
     ap.add_argument("--pin", action="store_true",
                     help="把 g3bench / g3proxy / nginx 绑定到不同的物理核心")
+    ap.add_argument("--proxy", help="三机分离：远端代理 URL，如 http://10.0.0.2:3128。"
+                    "给出后不在本机启动 g3proxy，且必须同时给 --url")
+    ap.add_argument("--url", help="三机分离：源站基准 URL，如 http://10.0.0.3:8080")
     ap.add_argument("--preflight", action="store_true",
                     help="报告本机能力后退出")
     args = ap.parse_args()
+
+    if args.proxy and not args.url:
+        sys.exit("错误：--proxy 需要配合 --url 指定源站")
+    if args.url and not args.proxy:
+        sys.exit("错误：--url 需要配合 --proxy 指定代理")
 
     if args.preflight:
         from g3bench_harness import machine_report
@@ -350,6 +474,9 @@ def main():
         log(f"每个源 IP 的临时端口数：{r['ports_per_source_ip']}")
         log(f"可绑定回环别名（127.0.0.x）：{r['loopback_alias_ok']}")
         return 0
+
+    if args.proxy:
+        return run_remote(args)
 
     g3bench = find_binary(args.g3bench, "g3bench")
     g3proxy = find_binary(args.g3proxy, "g3proxy")
@@ -520,5 +647,10 @@ def main():
 
 
 if __name__ == "__main__":
+    # SIGTERM 必须转换成 SystemExit 才能进入 finally 里的进程组清理：
+    # Python 默认对 SIGTERM 直接终止，不跑 finally，会把 nginx/g3proxy 留成
+    # 孤儿。用 kill / timeout / 作业控制终止脚本时都会走这条路径。
     signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
     sys.exit(main())

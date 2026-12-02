@@ -260,8 +260,19 @@ class BenchResult:
         self.success_ratio_pct = self._num(r"Success ratio:\s+([0-9.]+)%", 0.0)
         self.success_rate = self._num(r"Success rate:\s+([0-9.]+)/s", 0.0)
         self.recv_rate = self._num(r"Recv rate:\s+([0-9.]+)B/s", 0.0)
+        # 完成/失败的请求数（不是连接数）。大文件传输失败时 Complete 为 0，
+        # 而 Success ratio 统计的是连接建立，仍会是 100% —— 只看它会把失败的
+        # 传输算成"延迟 0ms，通过"。
+        self.complete = self._num(r"Complete requests:\s+(\d+)", 0)
+        self.failed = self._num(r"Failed requests:\s+(\d+)", 0)
         self.total = self._duration(r"^Total:.*$")
         self.recvhdr = self._duration(r"^RecvHdr:.*$")
+
+    @property
+    def completed_ratio_pct(self):
+        """完成请求占全部请求的比例（%）。无请求时为 0。"""
+        n = self.complete + self.failed
+        return 100.0 * self.complete / n if n else 0.0
 
     def _num(self, pat, default):
         m = re.search(pat, self.text)
@@ -304,6 +315,11 @@ def aggregate_results(results):
         "peak": max((r.peak for r in results), default=0),
         "peak_sum": sum(r.peak for r in results),
         "success_ratio_pct": min((r.success_ratio_pct for r in results), default=0.0),
+        # 完成请求比例：传输失败时这正是用来识别"无效测量"的指标。
+        "completed_ratio_pct": min((r.completed_ratio_pct for r in results),
+                                   default=0.0),
+        "complete": sum(r.complete for r in results),
+        "failed": sum(r.failed for r in results),
         "success_rate": sum(r.success_rate for r in results),
         "recv_rate": sum(r.recv_rate for r in results),
         "total": merge_durations([r.total for r in results]),

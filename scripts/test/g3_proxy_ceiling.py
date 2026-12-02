@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -297,7 +298,7 @@ class Bench:
     """每个源 IP 一个 g3bench 进程；扇出并汇总。"""
 
     def __init__(self, g3bench, proxy_port, origin_port, clients, threads,
-                 pin_cpus=None, proxy_proc=None):
+                 pin_cpus=None, proxy_proc=None, proxy_url=None, url_base=None):
         self.g3bench = g3bench
         self.proxy_port = proxy_port
         self.origin_port = origin_port
@@ -305,17 +306,23 @@ class Bench:
         self.threads = threads
         self.extra = ()
         self.cmd_prefix = ["taskset", "-c", pin_cpus] if pin_cpus else []
-        self.proxy_proc = proxy_proc   # 用来发现被 OOM 杀掉的代理
+        self.proxy_proc = proxy_proc   # 用来发现被 OOM 杀掉的代理（仅本机模式）
+        self.proxy_url = proxy_url      # 三机模式：远端代理/源站
+        self.url_base = url_base
 
     def cmd(self, local_ip, concurrency, seconds, path):
+        remote = self.proxy_url is not None
         c = [self.g3bench, "h1",
-             "-x", f"http://127.0.0.1:{self.proxy_port}",
-             f"http://127.0.0.1:{self.origin_port}/{path}",
+             "-x", self.proxy_url if remote else f"http://127.0.0.1:{self.proxy_port}",
+             (f"{self.url_base.rstrip('/')}/{path}" if remote
+              else f"http://127.0.0.1:{self.origin_port}/{path}"),
              "-c", str(concurrency),
              "-t", f"{seconds}s",
-             "--no-progress-bar", "--ok-status", "200",
-             "-B", local_ip,
-             "--unaided", "--unconstrained"]
+             "--no-progress-bar", "--ok-status", "200"]
+        # 三机模式下 -B 绑回环源 IP 无意义；多客户端分摊并发仍可用。
+        if not remote:
+            c += ["-B", local_ip]
+        c += ["--unaided", "--unconstrained"]
         if self.threads:
             c += ["--threads", str(self.threads)]
         c += list(self.extra)
@@ -530,6 +537,83 @@ def mode_spec(args):
 # 主流程
 # --------------------------------------------------------------------------- #
 
+def run_remote(args, modes):
+    """三机分离：本机只做客户端，代理和源站在远端。
+
+    不启动本地服务，也不做本机采样/绑核；报告的是端到端在远端代理上撞到的
+    墙。代理/源端机的资源归因请在各自机器上用 `run.sh proxy` 时的输出或
+    `cpu_attrib.py` 观察。
+    """
+    g3bench = find_binary(args.g3bench, "g3bench")
+    from urllib.parse import urlparse
+    pu = urlparse(args.proxy if "://" in args.proxy else "http://" + args.proxy)
+    if not pu.hostname or not pu.port:
+        sys.exit(f"错误：无法解析 --proxy：{args.proxy!r}")
+    if not wait_port_remote(pu.hostname, pu.port):
+        sys.exit(f"错误：无法连接代理 {pu.hostname}:{pu.port}")
+
+    clients = args.clients or 1
+    client_threads = args.threads or max(1, (os.cpu_count() or 1) // max(1, clients))
+    bench = Bench(g3bench, 0, 0, clients, client_threads,
+                  proxy_url=args.proxy, url_base=args.url)
+    log(f"三机模式：代理 {args.proxy}  源站 {args.url}  "
+        f"客户端={clients} 进程 x {client_threads} 线程\n")
+
+    specs = mode_spec(args)
+    rows = []
+    for mode in modes:
+        spec = specs[mode]
+
+        def probe(n, _spec=spec):
+            agg, _, _ = bench.run(n, _spec["seconds"], _spec["path"],
+                                  sampler=None, label=f"c={n}")
+            ok = _spec["hold"](agg, n)
+            log(f"    c={n:<7} 峰值={agg['peak']:<7} 合计={agg['peak_sum']:<7} "
+                f"成功率={agg['success_ratio_pct']:5.1f}%  "
+                f"新建/s={agg['success_rate']:8.1f}  "
+                f"{agg['recv_rate'] * 8 / 1e6:7.1f} Mbps")
+            return ok, {"peak": agg["peak_sum"], "success_rate": agg["success_rate"],
+                        "mbps": agg["recv_rate"] * 8 / 1e6,
+                        "total_mean": agg["total"]["mean"] if agg["total"] else None}
+
+        bench.extra = list(spec["extra"])
+        log(f"[{spec['name']}] 爬坡 起点={spec['start']} 上限={spec['cap']} 倍数={spec['factor']}")
+        r = ramp_to_wall(probe, spec["start"], spec["cap"], factor=spec["factor"])
+        r["mode"] = mode
+        rows.append(r)
+        if r["dropped_at"]:
+            log(f"  -> 上限：撑住 c={r['best']}，在 c={r['dropped_at']} 掉档"
+                f"（峰值 {r['dropped_peak']:.0f}）")
+        else:
+            log(f"  -> 已到上限：撑住 c={r['best']}（= --conn-max）")
+        log()
+
+    log("=" * 78)
+    log("上限报告（三机模式，资源归因请在代理/源端机观察）")
+    log("=" * 78)
+    for r in rows:
+        log()
+        log(f"### {MODE_NAMES.get(r['mode'], r['mode'])}")
+        if r["mode"] == "conc":
+            log(f"  {('撑住 ' + str(r['best']) + ' 个并发连接，下一级失败') if r['dropped_at'] else ('在 ' + str(r['best']) + ' 处到达 --conn-max')}")
+        else:
+            log(f"  峰值 {max((lv.get('success_rate', 0) for lv in r['levels']), default=0):.0f}/s，"
+                f"{max((lv.get('mbps', 0) for lv in r['levels']), default=0):.0f} Mbps")
+    log()
+    return 0
+
+
+def wait_port_remote(host, port, timeout=10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(1.0)
+            if s.connect_ex((host, port)) == 0:
+                return True
+        time.sleep(0.2)
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--g3bench", help="g3bench 可执行文件路径")
@@ -552,12 +636,21 @@ def main():
     ap.add_argument("--pin", action="store_true",
                     help="把 g3bench / g3proxy / nginx 绑定到不同的 CPU 集合")
     ap.add_argument("--keep-temp", action="store_true", help="保留临时目录与日志")
+    ap.add_argument("--proxy", help="三机分离：远端代理 URL，如 http://10.0.0.2:3128"
+                    "（给出后不启动本地服务，且必须同时给 --url）")
+    ap.add_argument("--url", help="三机分离：源站基准 URL，如 http://10.0.0.3:8080")
     args = ap.parse_args()
 
     modes = [m.strip() for m in args.mode.split(",") if m.strip()]
     bad = [m for m in modes if m not in MODES]
     if bad:
         sys.exit(f"错误：未知模式：{bad}")
+    if args.proxy and not args.url:
+        sys.exit("错误：--proxy 需要配合 --url 指定源站")
+    if args.url and not args.proxy:
+        sys.exit("错误：--url 需要配合 --proxy 指定代理")
+    if args.proxy:
+        return run_remote(args, modes)
 
     g3bench = find_binary(args.g3bench, "g3bench")
     g3proxy = find_binary(args.g3proxy, "g3proxy")
@@ -729,5 +822,10 @@ def _peak(r, key):
 
 
 if __name__ == "__main__":
+    # SIGTERM 必须转换成 SystemExit 才能进入 finally 里的进程组清理：
+    # Python 默认对 SIGTERM 直接终止，不跑 finally，会把 nginx/g3proxy 留成
+    # 孤儿。用 kill / timeout / 作业控制终止脚本时都会走这条路径。
     signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
     sys.exit(main())
