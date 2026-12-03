@@ -19,8 +19,12 @@
 ## 依赖
 
 ```bash
-# 二进制
-cargo build --release            # 或只 build g3bench + g3proxy
+# 二进制（portable 裁剪版：只依赖目标机 glibc，压测包里也能直接搬走）
+deploy/build_run_package.sh      # 交互选 g3，顺带编出 portable 的 g3bench/g3proxy
+# 或手工按同一套 feature 编：
+cargo build --release -p g3bench -p g3proxy --no-default-features \
+  --features g3bench/quic,g3bench/rustls-ring,g3bench/vendored-openssl,\
+g3proxy/quic,g3proxy/rustls-ring,g3proxy/vendored-openssl,g3proxy/vendored-c-ares
 # 源站
 sudo apt-get install -y nginx
 # Python 3.8+

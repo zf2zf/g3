@@ -9,7 +9,7 @@
 #
 # 两个组件，共用同一套编译开关与命名空间约定，启动时交互选择（回车默认 g3，
 # 非交互落默认）：
-#   g3    g3proxy + g3proxy-ctl + g3fcgen，装到 /opt/zf/g3（默认）
+#   g3    g3proxy + g3proxy-ctl + g3fcgen（顺带编 g3bench），装到 /opt/zf/g3（默认）
 #   icap  g3icap（ICAP 回显服务，审计链路末端），装到 /opt/zf/icap
 #
 # 目标机部署就一条命令：
@@ -50,9 +50,13 @@
 # 目标机 glibc 比构建机老（Kylin V10、RHEL8 那一档，装完报
 # version 'GLIBC_2.34' not found）必须用 --static：开关自己补
 # RUSTFLAGS=-C target-feature=+crt-static 与 --target=<构建机三元组>，包内自检照跑，
-# 并额外验三个可执行程序确实不加载任何 .so。
+# 并额外验三个可执行程序（以及顺带编译的 g3bench）确实不加载任何 .so。
 # portable/static 都会关掉 cargo 的默认 feature（quic 与 TLS 后端由开关补回来），产物里就没有
 # auth 的 type: lua / type: python 动态用户名来源——当前内联配置没有 auth，用不到。
+# g3 组件还会顺带编译 g3bench（压测工具，只留在 target/<profile> 供 scripts/test 的压测包
+# 取用，不装进 /opt/zf/g3）。它没有 Lua/Python/c-ares feature，同一套开关下只需在
+# --no-default-features 之上补回 quic、rustls-ring 与 vendored-openssl，产物同样不依赖
+# 目标机的 libssl/libcrypto。
 # 打 icap 组件时 portable 不追加任何 feature：g3icap 是纯 Rust（icap-rs + tokio +
 # tracing），没有 Lua/Python 要裁，也没有 OpenSSL/c-ares 要内置；对它真正有用的是 --static
 # （glibc 那一层）。开关照旧接受，为的是两个包的命令行保持一致。
@@ -206,7 +210,7 @@ g3 | icap) ;;
 esac
 while :; do
 	echo "==> 编译哪个组件？"
-	echo "  1) g3    g3proxy + g3proxy-ctl + g3fcgen，装到 /opt/zf/g3"
+	echo "  1) g3    g3proxy + g3proxy-ctl + g3fcgen（顺带编 g3bench），装到 /opt/zf/g3"
 	echo "  2) icap  g3icap（ICAP 回显服务，审计链路末端），装到 /opt/zf/icap"
 	printf '选择 [%s]：' "$COMPONENT"
 	if ! read answer; then
@@ -240,7 +244,9 @@ check_build_dependencies
 case "$COMPONENT" in
 g3)
 	RUN_BINS=${RUN_BINS:-"g3proxy g3proxy-ctl g3fcgen"}
-	BUILD_PACKAGES=${BUILD_PACKAGES:-"g3proxy g3proxy-ctl g3fcgen"}
+	# g3bench 只编译、不进包：它留在 target/<profile> 给 scripts/test 的压测包取用，
+	# 普通部署用不到它。操作者用 --bins/--packages 显式覆盖时就不再附带。
+	BUILD_PACKAGES=${BUILD_PACKAGES:-"g3proxy g3proxy-ctl g3fcgen g3bench"}
 	UNITS="g3proxy.service g3fcgen.service"
 	FEATURE_PKG=g3proxy
 	PKG_PREFIX=g3
@@ -260,6 +266,13 @@ icap)
 	UNINSTALL_SCRIPT=icap-uninstall.sh
 	PKG_SUMMARY="装 ${INSTALL_PREFIX}，起 g3icap"
 	;;
+esac
+
+# g3bench 是否在本次编译范围里：默认在（g3 组件），操作者用 --bins/--packages 显式
+# 覆盖后按实际列表判断——不在范围里还传 g3bench/xxx 的 feature 会让 cargo 报 feature 不存在。
+BENCH_ENABLED=""
+case " $BUILD_PACKAGES " in
+*" g3bench "*) BENCH_ENABLED=1 ;;
 esac
 
 case "$PORTABILITY" in
@@ -294,8 +307,13 @@ fi
 # 跨发行版裁剪：默认 feature（lua54 + python + c-ares + quic + rustls-ring）整个关掉，
 # 再补回 quic 与 TLS 后端，OpenSSL 交给内置编译。写全包名的那条是给 g3fcgen 的——
 # 它一样链 OpenSSL，只裁 g3proxy 会给它留下 libssl.so.3。
+# g3bench 同理：--no-default-features 会一并关掉它自己的 quic/rustls-ring，必须按包名补回来；
+# 它的 vendored-openssl 才能保证压测包不依赖目标机的 libssl/libcrypto。
 if [ "$PORTABILITY" != no ] && [ "$COMPONENT" = g3 ]; then
 	CARGO_FEATURES="${CARGO_FEATURES} quic rustls-ring vendored-openssl g3fcgen/vendored-openssl"
+	if [ -n "$BENCH_ENABLED" ]; then
+		CARGO_FEATURES="${CARGO_FEATURES} g3bench/quic g3bench/rustls-ring g3bench/vendored-openssl"
+	fi
 	case " ${G3_BUILD_ARGS} " in
 	*" --no-default-features "*) ;;
 	*) G3_BUILD_ARGS="${G3_BUILD_ARGS} --no-default-features" ;;
@@ -696,11 +714,15 @@ else
 	echo "==> 跳过包内自检（TARGET=${TARGET} 不是构建机三元组 ${HOST_TARGET:-未知}，产物跑不起来）"
 fi
 
-# --static 的核心承诺就是"不加载任何 .so"，检不掉就等于这个包白打，直接在构建机上拦掉
+# --static 的核心承诺就是"不加载任何 .so"，检不掉就等于这个包白打，直接在构建机上拦掉。
+# g3bench 不在 RUN_BINS 里（不进包），但它是同一批编译产物、给压测包用，同样要验。
 if [ "$PORTABILITY" = static ]; then
 	echo "==> 自检：静态链接"
-	for bin in $RUN_BINS; do
+	STATIC_BINS=$RUN_BINS
+	[ -n "$BENCH_ENABLED" ] && STATIC_BINS="$STATIC_BINS g3bench"
+	for bin in $STATIC_BINS; do
 		path="$PKG_DIR/bin/$bin"
+		[ -f "$path" ] || path="$BIN_DIR/$bin"
 		if ! ldd "$path" 2>&1 | grep -q 'statically linked'; then
 			echo "${bin} 不是静态链接：$(ldd "$path" 2>&1 | head -1)" >&2
 			echo "多半是 RUSTFLAGS 被别处覆盖了（-h 里有 --static 实际用的值）" >&2

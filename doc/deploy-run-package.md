@@ -110,7 +110,7 @@ ldd target/release/g3proxy | grep 'not found'   # 应该没有输出（打进包
 | 参数 | 环境变量 | 默认值 | 作用 |
 |------|----------|--------|------|
 | `--bins=` | `RUN_BINS`+`BUILD_PACKAGES` | g3 包 `g3proxy g3proxy-ctl g3fcgen`；icap 包 `g3icap` | 编译并拷进包 `bin/` 的可执行程序 |
-| `--packages=` | `BUILD_PACKAGES` | 同上 | 只改编译范围、不改 `bin/` 拷贝 |
+| `--packages=` | `BUILD_PACKAGES` | g3 包在上一行之外多一个 `g3bench`；icap 包 `g3icap` | 只改编译范围、不改 `bin/` 拷贝 |
 | `--profile=` | `PROFILE` | `release` | cargo profile；`debug` 走 cargo 的 dev profile |
 | `--target=` | `TARGET` | 空 | cargo `--target`，与构建机三元组不同时跳过自检 |
 | `--features=` | `EXTRA_FEATURES` | 空 | 追加 cargo feature（写成 `包名/feature`） |
@@ -124,6 +124,13 @@ ldd target/release/g3proxy | grep 'not found'   # 应该没有输出（打进包
 脚本自己判断 c-ares：只有 `--portable=no` 模式下，`pkg-config --atleast-version 1.18.0 libcares`
 通过就用系统库，否则退回 `vendored-c-ares`，与 `scripts/package` 里现有打包脚本的判定一致。
 默认的 `--portable` 与 `--static` 不看 `pkg-config`，直接强制内置编译。
+
+g3 组件默认还会顺带编译 `g3bench`（压测工具，只留在 `target/<profile>/` 给
+`scripts/test/package_perf_bundle.sh` 取用，**不装进** `/opt/zf/g3`）。它没有
+Lua/Python/c-ares feature，同一套开关下补 `g3bench/quic`、`g3bench/rustls-ring` 与
+`g3bench/vendored-openssl`——`--no-default-features` 会连它自己的默认 feature 一起关掉，
+不按包名补回来会编不出 quic/TLS 后端。这样压测包里的 `g3bench` 也不再依赖目标机的
+`libssl.so.3`/`libcrypto.so.3`。用 `--bins=`/`--packages=` 显式覆盖编译范围时不再附带。
 
 ### feature 裁剪
 
@@ -176,6 +183,7 @@ cargo 才把 rustflags 只施加给目标工件，构建脚本与 proc-macro 走
   g3proxy: statically linked，无 GLIBC 版本要求
   g3proxy-ctl: statically linked，无 GLIBC 版本要求
   g3fcgen: statically linked，无 GLIBC 版本要求
+  g3bench: statically linked，无 GLIBC 版本要求
 ```
 
 任一条不是 `statically linked`、或者还带着 `GLIBC_` 符号版本要求，打包直接失败——这种包发到

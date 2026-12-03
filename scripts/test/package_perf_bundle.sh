@@ -63,7 +63,7 @@ find_bin() {
     for p in "$REPO_ROOT/target/release/$name" "$REPO_ROOT/target/debug/$name"; do
         if [ -x "$p" ]; then echo "$p"; return; fi
     done
-    die "未找到 $name；请先 cargo build --release，或用 --$name PATH 指定"
+    die "未找到 $name；请先跑 deploy/build_run_package.sh（默认 portable）或用 --$name PATH 指定"
 }
 
 if [ "$WITH_BINARIES" = 1 ]; then
@@ -223,7 +223,8 @@ PYEOF
                         echo "        libs/ 里没有这些库；请在打包机上重打包并加 --vendor-libs"
                     else
                         echo "        本包未自带库；请在打包机上用 --vendor-libs 重打包，"
-                        echo "        或在目标机安装对应运行库（g3bench 需要 libssl/libcrypto/libz）"
+                        echo "        或在目标机安装对应运行库；也可先用 deploy/build_run_package.sh"
+                        echo "        编出 portable 版（g3bench 只需 glibc）再打包"
                     fi
                     rc=1
                 fi
@@ -295,20 +296,24 @@ sudo apt-get install -y nginx python3 iproute2 util-linux   # Debian/Ubuntu
 
 `python3` 需要 **>= 3.8**。脚本只使用标准库，无需 pip 安装任何东西。
 
-二进制是**动态链接**的：`g3proxy` 只需 glibc；`g3bench` 额外需要
-`libssl.so.3` / `libcrypto.so.3` / `libz.so.1`。
+二进制默认是**动态链接**的：`g3proxy` 只需 glibc；`g3bench` 在普通
+`cargo build --release` 下还额外需要 `libssl.so.3` / `libcrypto.so.3` / `libz.so.1`。
+用 `deploy/build_run_package.sh`（默认 portable）编出的那两份只依赖 glibc——打包前
+先用它编一遍，`target/release/` 里的就是免第三方库的版本。
 
 目标机缺这些库时，`./run.sh check` 会报「缺共享库」。两种处理：
 
-1. **目标机装库**（推荐，ABI 最干净）：Debian/Ubuntu
-   `apt-get install -y libssl3 zlib1g`（老发行版是 `libssl1.1`）。
-2. **打包时自带库**：在打包机上
+1. **用 portable 构建**（推荐）：在打包机上先跑 `deploy/build_run_package.sh`
+   （交互选 g3，默认就是 portable），它会顺带编出只依赖 glibc 的 `g3bench`
+   与 `g3proxy`，再打这个包即可。
+2. **目标机装库**：Debian/Ubuntu `apt-get install -y libssl3 zlib1g`
+   （老发行版是 `libssl1.1`）；或在打包机上
 
    ```bash
    scripts/test/package_perf_bundle.sh --vendor-libs
    ```
 
-   会把 `ldd` 解析到的非 glibc 库拷进 `libs/`，`run.sh` 自动用
+   把 `ldd` 解析到的非 glibc 库拷进 `libs/`，`run.sh` 自动用
    `LD_LIBRARY_PATH` 加载它们。**注意**：这些库来自打包机，如果目标机是
    不同发行版（尤其 glibc 更老），拷过去的 libssl 可能链接失败——这种情况下
    还是用第 1 种。
